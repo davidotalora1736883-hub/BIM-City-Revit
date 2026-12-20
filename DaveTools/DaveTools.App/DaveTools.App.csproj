@@ -12,8 +12,4 @@
 		<PackageReference Include="Nice3point.Revit.Api.RevitAPIUI" Version="2025.*" ExcludeAssets="runtime" />
 	</ItemGroup>
 
-	<ItemGroup>
-	  <Folder Include="Commands\" />
-	</ItemGroup>
-
 </Project>
