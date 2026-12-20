@@ -4,6 +4,7 @@ using Autodesk.Revit.UI;
 
 namespace DaveTools.App.Commands;
 
+[Commande("Bonjour", "Affiche le nombre de murs du projet.")]
 [Transaction(TransactionMode.Manual)]
 public class Bonjour : IExternalCommand
 {
