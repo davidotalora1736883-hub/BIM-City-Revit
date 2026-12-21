@@ -18,7 +18,7 @@
 	</ItemGroup>
 
 	<ItemGroup>
-		<None Update="Gta\web\**\*" CopyToOutputDirectory="PreserveNewest" />
+		<None Update="Gta\**\*" CopyToOutputDirectory="PreserveNewest" />
 	</ItemGroup>
 	
 </Project>

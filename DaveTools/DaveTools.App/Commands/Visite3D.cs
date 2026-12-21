@@ -363,26 +363,50 @@ public class FenetreVisite3D : Window
     }
 
     /// <summary>
-    /// Copie index.html, jeu.js... vers le dossier servi à WebView2.
+    /// Copie la page web (Gta\Web) et les modèles 3D (Gta\Modeles) vers le dossier servi à WebView2.
     /// En Debug, on copie depuis les SOURCES du projet : on modifie jeu.js,
     /// on relance la commande dans Revit, et c'est pris en compte sans recompiler.
     /// </summary>
     private static void CopierPageWeb(string destination, [CallerFilePath] string fichierSource = "")
     {
-        string? source = null;
+        string? gta = null;
 #if DEBUG
         string? dossierSource = Path.GetDirectoryName(fichierSource);   // ...\Commands
         if (dossierSource != null)
         {
-            string dev = Path.GetFullPath(Path.Combine(dossierSource, "..", "Gta", "web"));
-            if (Directory.Exists(dev)) source = dev;
+            string dev = Path.GetFullPath(Path.Combine(dossierSource, "..", "Gta"));
+            if (Directory.Exists(Path.Combine(dev, "Web"))) gta = dev;
         }
 #endif
-        source ??= Path.Combine(Path.GetDirectoryName(typeof(FenetreVisite3D).Assembly.Location)!, "Gta", "web");
-        if (!Directory.Exists(source))
-            throw new DirectoryNotFoundException("Dossier web introuvable : " + source);
+        gta ??= Path.Combine(Path.GetDirectoryName(typeof(FenetreVisite3D).Assembly.Location)!, "Gta");
 
+        string web = Path.Combine(gta, "Web");
+        if (!Directory.Exists(web))
+            throw new DirectoryNotFoundException("Dossier web introuvable : " + web);
+        CopierDossier(web, destination);
+
+        // Les modèles 3D (personnage...) sont servis sous https://davetools.local/modeles/
+        string modeles = Path.Combine(gta, "Modeles");
+        if (Directory.Exists(modeles))
+            CopierDossier(modeles, Path.Combine(destination, "modeles"));
+    }
+
+    /// <summary>Copie un dossier et ses sous-dossiers (saute les fichiers déjà à jour).</summary>
+    private static void CopierDossier(string source, string destination)
+    {
+        Directory.CreateDirectory(destination);
         foreach (string fichier in Directory.GetFiles(source))
-            File.Copy(fichier, Path.Combine(destination, Path.GetFileName(fichier)), overwrite: true);
+        {
+            string cible = Path.Combine(destination, Path.GetFileName(fichier));
+            var src = new FileInfo(fichier);
+            if (File.Exists(cible))
+            {
+                var dst = new FileInfo(cible);
+                if (dst.Length == src.Length && dst.LastWriteTimeUtc >= src.LastWriteTimeUtc) continue;
+            }
+            File.Copy(fichier, cible, overwrite: true);
+        }
+        foreach (string sousDossier in Directory.GetDirectories(source))
+            CopierDossier(sousDossier, Path.Combine(destination, Path.GetFileName(sousDossier)));
     }
 }

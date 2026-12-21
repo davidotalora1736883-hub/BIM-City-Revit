@@ -5,6 +5,7 @@
 // ═══════════════════════════════════════════════════════════════
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 
 const hud = document.getElementById('hud');
 const aide = document.getElementById('aide');
@@ -34,8 +35,25 @@ const VITESSE_PORTE = 6;       // vitesse d'ouverture
 const DUREE_COUP = 0.35;       // durée du coup de bras (s)
 const INVERSER_CHARNIERE = true;  // si la porte pivote du mauvais côté : mets true
 
+// ── Personnage animé (fichier Gta/Modeles/Dave_Perso.glb) ──
+const FICHIER_PERSO = 'modeles/Dave_Perso.glb';
+const HAUTEUR_MODELE = 1.9;     // taille du personnage dans le fichier GLB (m) : change si le fichier change
+const ANIM_MARCHE_REF = 1.8;   // vitesse (m/s) à laquelle la marche joue à vitesse normale : baisse = pas plus lents
+const ANIM_COURSE_REF = 4.2;   // idem pour la course
+const COUP_DEBUT = 0.0;        // coup de poing : début dans l'animation (s)
+const COUP_DUREE = 0.7;        // coup de poing : durée jouée (s)
+const COUP_VITESSE = 1.3;      // coup de poing : vitesse de lecture
+const PORTE_DEBUT = 0.4;       // geste d'ouvrir une porte : début (s)
+const PORTE_DUREE = 1.1;       // durée jouée (s)
+const PORTE_VITESSE = 1.5;
+const SAUT_DEBUT = 0.45;       // saut : on saute le début (le temps de plier les genoux)
+const SAUT_VITESSE = 1.5;
+const TEMPS_ENNUI = 12;        // secondes immobile avant les pompes
+const TEMPS_COURSE_ESSOUFFLE = 4;  // course continue (s) avant de reprendre son souffle à l'arrêt
+const DUREE_RELEVER = 1.8;     // durée de « Arise » (se relever)
+
 const AIDE_ORBITE = 'Clic gauche = tourner · clic droit = déplacer · molette = zoom · DOUBLE-CLIC sur le sol = poser le personnage';
-const AIDE_PERSO = 'WASD = marcher · Maj = courir · Espace = sauter · souris = caméra · CLIC DROIT ou E = frapper / ouvrir une porte · O = vue orbite · Échap = libérer la souris, puis quitter';
+const AIDE_PERSO = 'WASD = marcher · Maj = courir · Espace = sauter · souris = caméra · CLIC DROIT ou E = frapper / ouvrir une porte · G = danser · K = test mort · O = vue orbite · Échap = libérer la souris, puis quitter';
 
 async function demarrer() {
     const { MeshBVH, acceleratedRaycast } = await import('three-mesh-bvh');
@@ -184,6 +202,45 @@ async function demarrer() {
     perso.visible = false;
     scene.add(perso);
 
+    // ── Le vrai personnage (GLB + animations) : si le fichier manque, on garde les blocs ──
+    const NOMS_FIGER_Y = ['Fall3'];      // animations dont on fige aussi la hauteur du bassin
+    let mixer = null;
+    const actions = {};
+    try {
+        hud.textContent = 'Chargement du personnage…';
+        const gltf = await new GLTFLoader().loadAsync(FICHIER_PERSO + '?v=' + version);
+        const modele = gltf.scene;
+        modele.scale.setScalar(HAUTEUR / HAUTEUR_MODELE);
+        modele.traverse(o => {
+            if (o.isMesh || o.isSkinnedMesh) {
+                o.frustumCulled = false;
+                const ancien = o.material;
+                o.material = new THREE.MeshLambertMaterial({ map: ancien.map ?? null, color: 0xffffff });
+            }
+        });
+        // Pas de déplacement « dans l'animation » : c'est le jeu qui déplace le personnage
+        for (const clip of gltf.animations) {
+            for (const t of clip.tracks) {
+                if (/Hips\.position$/.test(t.name)) {
+                    const v = t.values;
+                    const figer = NOMS_FIGER_Y.includes(clip.name);
+                    const x0 = v[0], z0 = v[2];
+                    for (let i = 0; i < v.length; i += 3) {
+                        v[i] = x0; v[i + 2] = z0;
+                        if (figer) v[i + 1] = 1.0;      // hauteur normale du bassin (debout)
+                    }
+                }
+            }
+        }
+        for (const g of perso.children.slice()) perso.remove(g);   // enlève les blocs
+        perso.add(modele);
+        mixer = new THREE.AnimationMixer(modele);
+        for (const clip of gltf.animations) actions[clip.name] = mixer.clipAction(clip);
+        console.log('Animations du personnage :', Object.keys(actions).join(', '));
+    } catch (e) {
+        console.warn('Personnage GLB indisponible, on garde les blocs :', e);
+    }
+
     // ── État du jeu ──
     const pos = new THREE.Vector3();            // position des pieds
     const vel = new THREE.Vector3();
@@ -196,6 +253,13 @@ async function demarrer() {
     let vitesseH = 0, vitesseCible = 0;
     let surLeSol = false;
     let coup = 0;                               // animation du coup de bras (1 -> 0)
+    let court = false;                          // touche Maj enfoncée
+    let mort = false, relever = 0;              // mort / en train de se relever
+    let danse = false;
+    let etatSaut = false, tempsAir = 0, tempsSol = 0;
+    let tempsImmobile = 0, tempsCourse = 0;
+    let courant = '', courantAction = null;     // animation en cours
+    let uneFois = null;                         // geste ponctuel (coup, porte...) : { reste }
     let mode = 'orbite';
     let dernierPointSur = new THREE.Vector3();
     const touches = new Set();
@@ -244,8 +308,11 @@ async function demarrer() {
 
     // ── Action : coup de bras + ouvrir/fermer la porte visée ──
     function agir() {
-        if (mode !== 'perso') return;
+        if (mode !== 'perso' || mort || relever > 0) return;
         coup = 1;
+        tempsImmobile = 0;
+        danse = false;
+        geste('Punch_Combo_1', COUP_DEBUT, COUP_DUREE, COUP_VITESSE);
 
         rayonSouris.setFromCamera(new THREE.Vector2(0, 0), camera);
         rayonSouris.far = DISTANCE_CAMERA + PORTEE + 1;
@@ -270,6 +337,7 @@ async function demarrer() {
             const d = new THREE.Vector3(porteVisee.axe.z, 0, -porteVisee.axe.x);
             const v = new THREE.Vector3(pos.x - porteVisee.hinge.x, 0, pos.z - porteVisee.hinge.z);
             porteVisee.cible = (v.dot(d) > 0 ? -1 : 1) * OUVERTURE_PORTE;
+            geste('open_door', PORTE_DEBUT, PORTE_DUREE, PORTE_VITESSE);
         } else {
             porteVisee.cible = 0;
         }
@@ -283,6 +351,8 @@ async function demarrer() {
         }
         if (e.code === 'KeyO') { passerEnOrbite(); return; }
         if (e.code === 'KeyE') { if (!e.repeat) agir(); return; }
+        if (e.code === 'KeyG') { if (!e.repeat && !mort) danse = !danse; return; }
+        if (e.code === 'KeyK') { if (!e.repeat) basculerMort(); return; }
         if (e.code === 'Space' || e.code.startsWith('Arrow')) e.preventDefault();
         touches.add(e.code);
     });
@@ -329,9 +399,12 @@ async function demarrer() {
         const fx = Math.sin(yaw), fz = Math.cos(yaw);       // direction « avant » de la caméra
         souhait.set(fx * av - fz * dr, 0, fz * av + fx * dr);
         const bouge = souhait.lengthSq() > 0;
-        if (bouge) { souhait.normalize(); dirMouv.copy(souhait); }
-        const court = touches.has('ShiftLeft') || touches.has('ShiftRight');
-        vitesseCible = bouge ? (court ? COURSE : MARCHE) : 0;
+        if (bouge && !mort && relever <= 0) { souhait.normalize(); dirMouv.copy(souhait); }
+        court = touches.has('ShiftLeft') || touches.has('ShiftRight');
+        if (mort || relever > 0) { souhait.set(0, 0, 0); }
+        const veutBouger = souhait.lengthSq() > 0;
+        if (veutBouger) { danse = false; tempsImmobile = 0; }
+        vitesseCible = veutBouger ? (court ? COURSE : MARCHE) : 0;
         vitesseH += (vitesseCible - vitesseH) * Math.min(1, 12 * dt);
         if (vitesseH < 0.02) vitesseH = 0;
     }
@@ -447,6 +520,8 @@ async function demarrer() {
         if (pos.y < boite.min.y - 30) {              // tombé hors du monde : retour au dernier point sûr
             pos.copy(dernierPointSur);
             vel.set(0, 0, 0);
+            etatSaut = false;
+            seRelever();
         }
     }
 
@@ -457,13 +532,102 @@ async function demarrer() {
         return d;
     }
 
+    // ── Animations du personnage ──
+    function jouer(nom, { boucle = true, fondu = 0.2, vitesse = 1, debut = 0 } = {}) {
+        const a = actions[nom];
+        if (!a) return;
+        if (courant === nom) { a.setEffectiveTimeScale(vitesse); return; }
+        a.reset();
+        a.enabled = true;
+        a.setEffectiveWeight(1);
+        a.setEffectiveTimeScale(vitesse);
+        a.setLoop(boucle ? THREE.LoopRepeat : THREE.LoopOnce, Infinity);
+        a.clampWhenFinished = !boucle;
+        a.time = debut;
+        if (courantAction && courantAction !== a) a.crossFadeFrom(courantAction, fondu, false);
+        else a.fadeIn(fondu);
+        a.play();
+        courant = nom;
+        courantAction = a;
+    }
+
+    // Geste ponctuel (coup, porte...) : on joue un morceau de l'animation, puis on revient
+    function geste(nom, debut, duree, vitesse) {
+        if (!mixer || !actions[nom]) return;
+        jouer(nom, { boucle: false, fondu: 0.08, vitesse, debut });
+        courant = nom + '#';                     // force un nouveau départ au prochain geste
+        uneFois = { reste: duree / vitesse };
+    }
+
+    function seRelever() {
+        mort = false;
+        relever = DUREE_RELEVER;
+        uneFois = null;
+        jouer('Arise', { boucle: false, fondu: 0.1 });
+        courant = 'Arise#';
+    }
+
+    function basculerMort() {
+        if (mode !== 'perso' || relever > 0) return;
+        if (!mort) {
+            mort = true; danse = false; uneFois = null;
+            jouer('Dead', { boucle: false, fondu: 0.15 });
+        } else {
+            seRelever();
+        }
+    }
+
+    function majAnimation(dt) {
+        if (relever > 0) { relever -= dt; if (relever > 0) return; }
+        if (mort) return;                                    // « Dead » reste figé sur la dernière image
+        if (uneFois) { uneFois.reste -= dt; if (uneFois.reste > 0) return; uneFois = null; }
+
+        if (surLeSol) { tempsSol += dt; tempsAir = 0; } else { tempsAir += dt; tempsSol = 0; }
+        if (surLeSol && tempsSol > 0.1) etatSaut = false;
+
+        // En l'air
+        if (!surLeSol && tempsAir > 0.12 && vel.y < -11) { jouer('Fall3', { fondu: 0.2 }); return; }
+        if (etatSaut) return;                                // le saut joue tout seul jusqu'à l'atterrissage
+
+        // Au sol
+        if (vitesseH > 0.15) {
+            tempsImmobile = 0;
+            if (vitesseH > MARCHE * 1.25) {
+                tempsCourse += dt;
+                jouer('Running', { vitesse: Math.min(1.6, Math.max(0.6, vitesseH / ANIM_COURSE_REF)) });
+            } else {
+                tempsCourse = 0;
+                jouer('Casual_Walk', { vitesse: Math.min(1.8, Math.max(0.5, vitesseH / ANIM_MARCHE_REF)) });
+            }
+            return;
+        }
+
+        // Immobile
+        if (tempsCourse > TEMPS_COURSE_ESSOUFFLE) {
+            tempsCourse = 0;
+            geste('Catching_Breath', 0, 3, 1);
+            return;
+        }
+        tempsCourse = 0;
+        tempsImmobile += dt;
+        if (danse) { jouer('Hip_Hop_Dance_3'); return; }
+        if (tempsImmobile > TEMPS_ENNUI) { jouer('idle_to_push_up', { boucle: false, fondu: 0.3 }); return; }
+        jouer('Idle');
+    }
+
     function animerPerso(dt) {
         perso.position.copy(pos);
-        if (vitesseH > 0.1) {
+        if (vitesseH > 0.1 && !mort && relever <= 0) {
             const cible = Math.atan2(dirMouv.x, dirMouv.z);
             cap += angleDiff(cible, cap) * Math.min(1, 12 * dt);
         }
         perso.rotation.y = cap;
+        if (mixer) {
+            majAnimation(dt);
+            mixer.update(dt);
+            if (coup > 0) coup = Math.max(0, coup - dt / DUREE_COUP);
+            return;
+        }
         phase += dt * vitesseH * 2.4;
         const amp = Math.min(1, vitesseH / COURSE) * 0.9 + (vitesseH > 0.1 ? 0.15 : 0);
         const sw = Math.sin(phase) * (surLeSol ? amp : 0.3);
@@ -509,7 +673,13 @@ async function demarrer() {
 
         if (mode === 'perso') {
             lireEntrees(dt);
-            const saute = touches.has('Space');
+            const bloque = mort || relever > 0;
+            const saute = touches.has('Space') && !bloque;
+            if (saute && surLeSol && !etatSaut && mixer) {
+                etatSaut = true; danse = false; tempsImmobile = 0; uneFois = null;
+                jouer('Regular_Jump', { boucle: false, fondu: 0.08, vitesse: SAUT_VITESSE, debut: SAUT_DEBUT });
+                courant = 'Regular_Jump#';
+            }
             for (let i = 0; i < PAS_PHYSIQUE; i++) etapePhysique(dt / PAS_PHYSIQUE, saute);
             animerPerso(dt);
             majCamera();
