@@ -17,4 +17,8 @@
 		<PackageReference Include="Nice3point.Revit.Api.RevitAPIUI" Version="2025.*" ExcludeAssets="runtime" />
 	</ItemGroup>
 
+	<ItemGroup>
+		<None Update="Gta\web\**\*" CopyToOutputDirectory="PreserveNewest" />
+	</ItemGroup>
+	
 </Project>

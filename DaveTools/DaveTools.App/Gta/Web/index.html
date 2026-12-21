@@ -1,0 +1,48 @@
+﻿<!DOCTYPE html>
+<html>
+<head>
+    <meta charset="utf-8">
+    <title>Visite 3D</title>
+    <style>
+        html, body {
+            margin: 0;
+            height: 100%;
+            overflow: hidden;
+            background: #2a0f4d;
+            font-family: 'Segoe UI', sans-serif;
+        }
+
+        #hud {
+            position: fixed;
+            left: 12px;
+            top: 10px;
+            color: #fff;
+            font-size: 13px;
+            text-shadow: 0 0 6px #ff4fd8;
+            pointer-events: none;
+        }
+
+        #aide {
+            position: fixed;
+            left: 12px;
+            bottom: 10px;
+            color: #fff;
+            font-size: 13px;
+            text-shadow: 0 0 6px #00e5ff;
+            pointer-events: none;
+        }
+    </style>
+    <script type="importmap">
+        { "imports": {
+            "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+            "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/",
+            "three-mesh-bvh": "https://cdn.jsdelivr.net/npm/three-mesh-bvh@0.6.8/src/index.js"
+        } }
+    </script>
+</head>
+<body>
+    <div id="hud">Chargement…</div>
+    <div id="aide"></div>
+    <script type="module" src="jeu.js"></script>
+</body>
+</html>
