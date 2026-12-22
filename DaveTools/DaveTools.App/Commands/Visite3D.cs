@@ -34,24 +34,33 @@ public class Visite3D : IExternalCommand
     {
         Document doc = commandData.Application.ActiveUIDocument.Document;
 
-        if (doc.ActiveView is not View3D vue || vue.IsTemplate)
+        // Les vues 3D du projet (le menu les propose ; la vue active est celle par défaut)
+        var vues = new FilteredElementCollector(doc).OfClass(typeof(View3D)).Cast<View3D>()
+            .Where(v => !v.IsTemplate).OrderBy(v => v.Name, StringComparer.CurrentCultureIgnoreCase).ToList();
+        if (vues.Count == 0)
         {
-            TaskDialog.Show("Visite 3D", "Ouvre d'abord une vue 3D (pas un gabarit) puis relance la commande.");
+            TaskDialog.Show("Visite 3D", "Ce projet n'a aucune vue 3D. Crée-en une puis relance la commande.");
             return Result.Cancelled;
         }
+        long? actif = doc.ActiveView is View3D va && !va.IsTemplate ? va.Id.Value : null;
 
         try
         {
-            ResultatExport res = new ExporteurScene(doc).Exporter(vue);
-            if (res.NbTriangles == 0)
+            // Déjà ouverte ? On la ramène devant au lieu d'en ouvrir une deuxième
+            if (FenetreVisite3D.Ouverte != null)
             {
-                TaskDialog.Show("Visite 3D", "Aucune géométrie trouvée dans cette vue.");
-                return Result.Cancelled;
+                FenetreVisite3D.Ouverte.WindowState = WindowState.Normal;
+                FenetreVisite3D.Ouverte.Activate();
+                return Result.Succeeded;
             }
 
-            var fenetre = new FenetreVisite3D(res.Json);
+            // Fenêtre NON bloquante : Revit reste utilisable pendant que le jeu est ouvert.
+            // Comme la commande se termine tout de suite, on lit Revit plus tard par un ExternalEvent.
+            var gestionnaire = new LecteurExport();
+            var evenement = ExternalEvent.Create(gestionnaire);
+            var fenetre = new FenetreVisite3D(doc, vues, actif, gestionnaire, evenement);
             new WindowInteropHelper(fenetre) { Owner = Process.GetCurrentProcess().MainWindowHandle };
-            fenetre.ShowDialog();
+            fenetre.Show();
             return Result.Succeeded;
         }
         catch (Exception ex)
@@ -60,6 +69,39 @@ public class Visite3D : IExternalCommand
             return Result.Failed;
         }
     }
+}
+
+// ┌─────────────────────────────────────────────────────────────┐
+// │ 1b. LE LECTEUR : lit la vue choisie quand Revit est disponible │
+// └─────────────────────────────────────────────────────────────┘
+public class LecteurExport : IExternalEventHandler
+{
+    public Document? Doc;
+    public long IdVue;
+    public HashSet<long> Liens = new();      // liens Revit cochés dans le menu
+    public Action<ResultatExport?, string?>? Fini;
+
+    public void Execute(UIApplication app)
+    {
+        var fini = Fini;
+        try
+        {
+            if (Doc == null || !Doc.IsValidObject) { fini?.Invoke(null, "The Revit project was closed. Close this window and reopen the command."); return; }
+            if (Doc.GetElement(new ElementId(IdVue)) is not View3D vue)
+            {
+                fini?.Invoke(null, "This view could not be found in the project.");
+                return;
+            }
+            ResultatExport res = new ExporteurScene(Doc) { LiensChoisis = Liens }.Exporter(vue);
+            fini?.Invoke(res, null);
+        }
+        catch (Exception ex)
+        {
+            fini?.Invoke(null, "Something went wrong: " + ex.Message);
+        }
+    }
+
+    public string GetName() => "DaveTools - lecture de la vue 3D";
 }
 
 // ┌─────────────────────────────────────────────────────────────┐
@@ -73,7 +115,7 @@ public record ResultatExport(string Json, int NbElements, int NbTriangles, bool 
 public class ExporteurScene
 {
     // ── VARIABLES ──
-    private const int MaxTriangles = 500_000;      // plafond de sécurité
+    private const int MaxTriangles = 1_500_000;      // plafond de sécurité
     private const double PiedsEnMetres = 0.3048;
 
     // Une porte = un panneau mobile + sa charnière
@@ -97,7 +139,10 @@ public class ExporteurScene
         }
     }
 
-    private readonly Document _doc;
+    private Document _doc;                        // document lu en ce moment : la maquette, puis chaque lien visible
+    private Transform _tr = Transform.Identity;   // position du lien dans la maquette (identité pour la maquette elle-même)
+    private View3D? _vue;
+    private readonly Dictionary<long, bool> _catCachee = new();
     private readonly List<float> _pOpaque = new(), _cOpaque = new();
     private readonly List<float> _pVerre = new(), _cVerre = new();
     private readonly List<PorteExport> _portes = new();
@@ -111,23 +156,49 @@ public class ExporteurScene
     private readonly List<string> _jsonPieces = new();        // pièces (Rooms) : nom + contour + hauteurs, pour afficher le nom de la pièce dans le jeu
     private int _total;
     private int _nbElements;
-    private bool _tronque;
+    private bool _tronque;                       // la source en cours (maquette ou un lien) a atteint sa limite
+    private bool _coupe;                         // au moins une source a été coupée (affiché dans le jeu)
+    private int _limite = MaxTriangles;          // limite de triangles de la source en cours
     private bool _elementAContribue;
     private bool _elementEstLuminaire;
+
+    public HashSet<long> LiensChoisis { get; set; } = new();   // ids des liens à inclure (cochés dans le menu)
 
     public ExporteurScene(Document doc) => _doc = doc;
 
     public ResultatExport Exporter(View3D vue)
     {
         // Pas de DetailLevel avec View : Revit refuse les deux ensemble
+        _vue = vue;
         var options = new Options { View = vue, ComputeReferences = false };
+        // Avec des liens cochés, la maquette n'a droit qu'à la moitié du budget : le reste est partagé entre les liens
+        _limite = LiensChoisis.Count > 0 ? MaxTriangles / 2 : MaxTriangles;
+        TraiterElements(new FilteredElementCollector(_doc, vue.Id).WhereElementIsNotElementType(), options, false);
+        if (_tronque) _coupe = true;
 
-        var collecteur = new FilteredElementCollector(_doc, vue.Id).WhereElementIsNotElementType();
+        // Les liens Revit cochés dans le menu (leur contenu est replacé avec la position du lien)
+        ExporterLiens(vue);
 
+        // Journal des portes : AppData\Local\DaveTools\portes_log.txt
+        string dossierLog = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "DaveTools");
+        Directory.CreateDirectory(dossierLog);
+        File.WriteAllLines(Path.Combine(dossierLog, "portes_log.txt"), _log);
+        File.WriteAllLines(Path.Combine(dossierLog, "panneaux_murs_rideaux_log.txt"), _logPanneaux);
+        File.WriteAllLines(Path.Combine(dossierLog, "luminaires_log.txt"), _logLuminaires);
+        File.WriteAllLines(Path.Combine(dossierLog, "mobilier_log.txt"), _logMobilier);
+        CollecterPieces();
+
+        return new ResultatExport(ConstruireJson(), _nbElements, _total, _coupe);
+    }
+
+    // Parcourt des éléments (de la maquette ou d'un lien) et les ajoute à la scène
+    private void TraiterElements(FilteredElementCollector collecteur, Options options, bool dansLien)
+    {
         foreach (Element el in collecteur)
         {
             if (_tronque) break;
             if (el.Category == null || el.Category.CategoryType != CategoryType.Model) continue;
+            if (dansLien && !ElementDuLienVisible(el)) continue;
 
             GeometryElement? geo = el.get_Geometry(options);
             if (geo == null) continue;
@@ -149,7 +220,7 @@ public class ExporteurScene
                 if ((main == null || main.GetLength() < 0.5) && tr != null) main = tr.BasisX;      // panneaux : on prend l'axe de la famille
                 if ((face == null || face.GetLength() < 0.5) && tr != null) face = tr.BasisY;
                 if (origine != null && main != null && face != null && main.GetLength() > 0.5)
-                    _porte = new PorteExport { Origine = origine, Main = main, Face = face };
+                    _porte = new PorteExport { Origine = _tr.OfPoint(origine), Main = _tr.OfVector(main), Face = _tr.OfVector(face) };
             }
 
             if (_porte != null) _log.Add($"--- {(porteMurRideau ? "Porte de mur-rideau" : "Porte")} {el.Name} (id {el.Id}) ---");
@@ -169,6 +240,8 @@ public class ExporteurScene
                     if ((av == null || av.GetLength() < 0.5) && ts != null) av = ts.BasisY;
                     if (o != null && av != null)
                     {
+                        o = _tr.OfPoint(o);
+                        av = _tr.OfVector(av);
                         av = new XYZ(av.X, av.Y, 0);
                         if (av.GetLength() > 0.1) _siege = new SiegeExport { Origine = o, Av = av.Normalize(), Nom = nomMeuble };
                     }
@@ -185,17 +258,99 @@ public class ExporteurScene
                 _portes.Add(_porte);
             _porte = null;
         }
+    }
 
-        // Journal des portes : AppData\Local\DaveTools\portes_log.txt
+    // ── Liens Revit ──
+    // Les liens cochés dans le menu sont lus eux aussi : même exportation, mais avec la position du lien
+    private void ExporterLiens(View3D vue)
+    {
+        Document hote = _doc;
+        var journal = new List<string>();
+        List<RevitLinkInstance> liens;
+        try
+        {
+            liens = new FilteredElementCollector(hote).OfClass(typeof(RevitLinkInstance)).Cast<RevitLinkInstance>()
+                        .Where(l => LiensChoisis.Contains(l.Id.Value)).ToList();
+        }
+        catch { liens = new List<RevitLinkInstance>(); }
+        if (liens.Count == 0) journal.Add("Aucun lien coché dans le menu");
+        journal.Add($"Maquette : {_total} triangles{(_coupe ? " (COUPÉE : limite atteinte)" : "")}");
+
+        ViewDetailLevel niveau = vue.DetailLevel == ViewDetailLevel.Undefined ? ViewDetailLevel.Medium : vue.DetailLevel;
+
+        for (int n = 0; n < liens.Count; n++)
+        {
+            RevitLinkInstance lien = liens[n];
+            // chaque lien reçoit une part égale de ce qui reste du budget
+            _tronque = false;
+            _limite = _total + Math.Max(0, MaxTriangles - _total) / (liens.Count - n);
+            Document? docLien = null;
+            try { docLien = lien.GetLinkDocument(); } catch { }
+            if (docLien == null) { journal.Add($"{lien.Name} : lien non chargé, ignoré"); continue; }
+
+            int avant = _total, elementsAvant = _nbElements;
+            try
+            {
+                _doc = docLien;
+                _tr = lien.GetTotalTransform();
+                var options = new Options { ComputeReferences = false, DetailLevel = niveau };
+                TraiterElements(new FilteredElementCollector(docLien).WhereElementIsNotElementType(), options, true);
+                CollecterPieces();
+                if (_tronque) _coupe = true;
+                journal.Add($"{lien.Name} : {_nbElements - elementsAvant} éléments, {_total - avant} triangles{(_tronque ? " (COUPÉ : limite atteinte)" : "")}");
+            }
+            catch (Exception e) { journal.Add($"{lien.Name} : erreur {e.Message}"); }
+            finally { _doc = hote; _tr = Transform.Identity; _porte = null; _siege = null; }
+        }
+
         string dossierLog = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "DaveTools");
         Directory.CreateDirectory(dossierLog);
-        File.WriteAllLines(Path.Combine(dossierLog, "portes_log.txt"), _log);
-        File.WriteAllLines(Path.Combine(dossierLog, "panneaux_murs_rideaux_log.txt"), _logPanneaux);
-        File.WriteAllLines(Path.Combine(dossierLog, "luminaires_log.txt"), _logLuminaires);
-        File.WriteAllLines(Path.Combine(dossierLog, "mobilier_log.txt"), _logMobilier);
-        CollecterPieces();
+        File.WriteAllLines(Path.Combine(dossierLog, "liens_log.txt"), journal);
+    }
 
-        return new ResultatExport(ConstruireJson(), _nbElements, _total, _tronque);
+    // Un élément d'un lien est gardé si sa catégorie est visible dans la vue et s'il est dans la boîte de coupe
+    private bool ElementDuLienVisible(Element el)
+    {
+        Category? cat = el.Category;
+        if (cat == null || cat.BuiltInCategory == BuiltInCategory.OST_RvtLinks) return false;
+        if (CategorieCachee(cat)) return false;
+        return DansBoiteDeCoupe(el);
+    }
+
+    private bool CategorieCachee(Category cat)
+    {
+        long id = cat.Id.Value;
+        if (_catCachee.TryGetValue(id, out bool cachee)) return cachee;
+        try { cachee = _vue != null && _vue.GetCategoryHidden(cat.Id); }
+        catch { cachee = false; }
+        _catCachee[id] = cachee;
+        return cachee;
+    }
+
+    private bool DansBoiteDeCoupe(Element el)
+    {
+        if (_vue == null || !_vue.IsSectionBoxActive) return true;
+        try
+        {
+            BoundingBoxXYZ boite = _vue.GetSectionBox();
+            BoundingBoxXYZ? bb = el.get_BoundingBox(null);
+            if (bb == null) return true;
+            Transform inverse = boite.Transform.Inverse;
+            double xMin = double.MaxValue, yMin = double.MaxValue, zMin = double.MaxValue;
+            double xMax = double.MinValue, yMax = double.MinValue, zMax = double.MinValue;
+            for (int i = 0; i < 2; i++)
+                for (int j = 0; j < 2; j++)
+                    for (int k = 0; k < 2; k++)
+                    {
+                        XYZ coin = new XYZ(i == 0 ? bb.Min.X : bb.Max.X, j == 0 ? bb.Min.Y : bb.Max.Y, k == 0 ? bb.Min.Z : bb.Max.Z);
+                        XYZ q = inverse.OfPoint(_tr.OfPoint(bb.Transform.OfPoint(coin)));
+                        xMin = Math.Min(xMin, q.X); xMax = Math.Max(xMax, q.X);
+                        yMin = Math.Min(yMin, q.Y); yMax = Math.Max(yMax, q.Y);
+                        zMin = Math.Min(zMin, q.Z); zMax = Math.Max(zMax, q.Z);
+                    }
+            return !(xMax < boite.Min.X || xMin > boite.Max.X || yMax < boite.Min.Y || yMin > boite.Max.Y || zMax < boite.Min.Z || zMin > boite.Max.Z);
+        }
+        catch { return true; }
     }
 
     // Descend dans les instances (familles) : GetInstanceGeometry() est déjà transformée
@@ -239,7 +394,7 @@ public class ExporteurScene
                         XYZ coin = new XYZ(i == 0 ? bb.Min.X : bb.Max.X,
                                            j == 0 ? bb.Min.Y : bb.Max.Y,
                                            k == 0 ? bb.Min.Z : bb.Max.Z);
-                        XYZ w = bb.Transform.OfPoint(coin);
+                        XYZ w = _tr.OfPoint(bb.Transform.OfPoint(coin));
                         XYZ d = w - porte.Origine;
                         double h = d.DotProduct(porte.Main);
                         double f = d.DotProduct(porte.Face);
@@ -278,9 +433,9 @@ public class ExporteurScene
 
         foreach (Face face in solide.Faces)
         {
-            if (_total >= MaxTriangles) { _tronque = true; return; }
+            if (_total >= _limite) { _tronque = true; return; }
 
-            Mesh? maillage = face.Triangulate();
+            Mesh? maillage = face.Triangulate(0.35);
             if (maillage == null) continue;
 
             (float r, float g, float b, bool verre) = CouleurMateriau(face.MaterialElementId);
@@ -291,7 +446,7 @@ public class ExporteurScene
     // Maillage sans solide (topographie...)
     private void AjouterMaillageSeul(Mesh maillage)
     {
-        if (_total >= MaxTriangles) { _tronque = true; return; }
+        if (_total >= _limite) { _tronque = true; return; }
         (float r, float g, float b, bool verre) = CouleurMateriau(maillage.MaterialElementId);
         AjouterTriangles(maillage, r, g, b, verre, null);
     }
@@ -303,11 +458,11 @@ public class ExporteurScene
 
         for (int i = 0; i < maillage.NumTriangles; i++)
         {
-            if (_total >= MaxTriangles) { _tronque = true; return; }
+            if (_total >= _limite) { _tronque = true; return; }
             MeshTriangle tri = maillage.get_Triangle(i);
             for (int k = 0; k < 3; k++)
             {
-                XYZ v = tri.get_Vertex(k);
+                XYZ v = _tr.OfPoint(tri.get_Vertex(k));
                 // Revit (x, y, z) Z vers le haut -> Three.js (x, z, -y) Y vers le haut, en mètres
                 p.Add((float)(v.X * PiedsEnMetres));
                 p.Add((float)(v.Z * PiedsEnMetres));
@@ -351,7 +506,7 @@ public class ExporteurScene
                     {
                         Curve c = seg.GetCurve();
                         IList<XYZ> t = c.Tessellate();
-                        for (int i = 0; i < t.Count - 1; i++) pts.Add(t[i]);   // le dernier point = début du segment suivant
+                        for (int i = 0; i < t.Count - 1; i++) pts.Add(_tr.OfPoint(t[i]));   // le dernier point = début du segment suivant
                     }
                     if (pts.Count < 3) continue;
                     double aire = 0;
@@ -370,8 +525,8 @@ public class ExporteurScene
                 if (nom.Length == 0) continue;
 
                 var sb = new StringBuilder();
-                sb.Append("{\"n\":\"").Append(nom).Append("\",\"z0\":").Append((bb.Min.Z * PiedsEnMetres).ToString("0.###", ic))
-                  .Append(",\"z1\":").Append((bb.Max.Z * PiedsEnMetres).ToString("0.###", ic)).Append(",\"p\":[");
+                sb.Append("{\"n\":\"").Append(nom).Append("\",\"z0\":").Append((_tr.OfPoint(bb.Min).Z * PiedsEnMetres).ToString("0.###", ic))
+                  .Append(",\"z1\":").Append((_tr.OfPoint(bb.Max).Z * PiedsEnMetres).ToString("0.###", ic)).Append(",\"p\":[");
                 for (int i = 0; i < meilleure.Count; i++)
                 {
                     if (i > 0) sb.Append(',');
@@ -487,7 +642,7 @@ public class ExporteurScene
         sb.Append("],\"stats\":{");
         sb.Append("\"elements\":").Append(_nbElements).Append(',');
         sb.Append("\"triangles\":").Append(_total).Append(',');
-        sb.Append("\"tronque\":").Append(_tronque ? "true" : "false");
+        sb.Append("\"tronque\":").Append(_coupe ? "true" : "false");
         sb.Append("}}");
         return sb.ToString();
     }
@@ -518,11 +673,25 @@ public class ExporteurScene
 // └─────────────────────────────────────────────────────────────┘
 public class FenetreVisite3D : Window
 {
-    private readonly WebView2 _web = new();
+    private readonly WebView2 _web = new();        // le menu (reste chargé : M le réaffiche tout de suite)
+    private readonly WebView2 _jeu = new();        // le jeu (créé au premier lancement, gardé en vie quand on retourne au menu)
+    private bool _jeuExiste;
+    private readonly string _dossierDonnees;
     private readonly string _dossier;
 
-    public FenetreVisite3D(string jsonScene)
+    public static FenetreVisite3D? Ouverte;                 // la fenêtre actuellement ouverte (une seule à la fois)
+    private readonly Document _doc;
+    private readonly LecteurExport _lecteur;
+    private readonly ExternalEvent _evenement;
+    private string _perso = "dave";
+
+    public FenetreVisite3D(Document doc, List<View3D> vues, long? vueActive, LecteurExport lecteur, ExternalEvent evenement)
     {
+        _doc = doc;
+        _lecteur = lecteur;
+        _evenement = evenement;
+        Ouverte = this;
+        Closed += (s, e) => { Ouverte = null; _evenement.Dispose(); };
         Title = "DaveTools - Visite 3D";
         Width = 1200;
         Height = 750;
@@ -533,26 +702,42 @@ public class FenetreVisite3D : Window
         _dossier = Path.Combine(racine, "Visite3D");
         Directory.CreateDirectory(_dossier);
         CopierPageWeb(_dossier);
-        File.WriteAllText(Path.Combine(_dossier, "scene.json"), jsonScene);
-
-        _web.CreationProperties = new CoreWebView2CreationProperties
+        // La liste des vues 3D pour le menu (menu.html)
+        var liensRevit = new List<object>();
+        try
         {
-            UserDataFolder = Path.Combine(racine, "WebView2")
-        };
-        Content = _web;
+            foreach (RevitLinkInstance l in new FilteredElementCollector(doc).OfClass(typeof(RevitLinkInstance)).Cast<RevitLinkInstance>().OrderBy(x => x.Name))
+            {
+                bool charge = false;
+                try { charge = l.GetLinkDocument() != null; } catch { }
+                liensRevit.Add(new { id = l.Id.Value, nom = l.Name, charge });
+            }
+        }
+        catch { }
+        string jsonVues = System.Text.Json.JsonSerializer.Serialize(new
+        {
+            vues = vues.Select(v => new { id = v.Id.Value, nom = v.Name }),
+            actif = vueActive,
+            liens = liensRevit
+        });
+        File.WriteAllText(Path.Combine(_dossier, "menu_data.json"), jsonVues);
+
+        _dossierDonnees = Path.Combine(racine, "WebView2");
+        _web.CreationProperties = new CoreWebView2CreationProperties { UserDataFolder = _dossierDonnees };
+        _jeu.CreationProperties = new CoreWebView2CreationProperties { UserDataFolder = _dossierDonnees };
+        _jeu.Visibility = System.Windows.Visibility.Collapsed;
+        var grille = new System.Windows.Controls.Grid();
+        grille.Children.Add(_web);
+        grille.Children.Add(_jeu);
+        Content = grille;
 
         Loaded += async (s, e) =>
         {
             try
             {
                 await _web.EnsureCoreWebView2Async();
-                _web.CoreWebView2.SetVirtualHostNameToFolderMapping(
-                    "davetools.local", _dossier, CoreWebView2HostResourceAccessKind.Allow);
-                _web.CoreWebView2.WebMessageReceived += (s2, e2) =>
-                {
-                    if (e2.TryGetWebMessageAsString() == "fermer") Close();
-                };
-                _web.CoreWebView2.Navigate($"https://davetools.local/index.html?v={DateTime.Now.Ticks}");
+                Preparer(_web);
+                _web.CoreWebView2.Navigate($"https://davetools.local/menu.html?v={DateTime.Now.Ticks}");
             }
             catch (Exception ex)
             {
@@ -560,6 +745,98 @@ public class FenetreVisite3D : Window
                 Close();
             }
         };
+    }
+
+    // Réglages communs aux deux pages web (menu et jeu)
+    private void Preparer(WebView2 w)
+    {
+        w.CoreWebView2.SetVirtualHostNameToFolderMapping(
+            "davetools.local", _dossier, CoreWebView2HostResourceAccessKind.Allow);
+        w.CoreWebView2.WebMessageReceived += (s2, e2) =>
+        {
+            string texte = e2.TryGetWebMessageAsString();
+            if (texte == null) return;
+            if (texte == "fermer") { Close(); return; }
+            if (texte == "menu") { AfficherMenu(); return; }      // touche M dans le jeu
+            if (texte == "retour") { AfficherJeu(); return; }     // bouton « Go back to the game »
+            if (texte.StartsWith("{")) Lancer(texte);
+        };
+        // Le lien LinkedIn du menu s'ouvre dans le navigateur par défaut (et seulement lui)
+        w.CoreWebView2.NewWindowRequested += (s3, e3) =>
+        {
+            e3.Handled = true;
+            if (e3.Uri.StartsWith("https://www.linkedin.com/in/davidota", StringComparison.OrdinalIgnoreCase))
+                Process.Start(new ProcessStartInfo(e3.Uri) { UseShellExecute = true });
+        };
+    }
+
+    private void AfficherMenu()
+    {
+        _web.Visibility = System.Windows.Visibility.Visible;
+        _jeu.Visibility = System.Windows.Visibility.Collapsed;      // le jeu est mis en pause (caché), pas fermé
+        _web.Focus();
+        if (_jeuExiste) _web.CoreWebView2.PostWebMessageAsString("jeu:oui");
+    }
+
+    private void AfficherJeu()
+    {
+        _jeu.Visibility = System.Windows.Visibility.Visible;
+        _web.Visibility = System.Windows.Visibility.Collapsed;
+        _jeu.Focus();
+    }
+
+    // Le menu demande de lancer : on demande à Revit de lire la vue choisie (ExternalEvent), puis on ouvre le jeu
+    private void Lancer(string json)
+    {
+        try
+        {
+            using var doc = System.Text.Json.JsonDocument.Parse(json);
+            long idVue = doc.RootElement.GetProperty("vue").GetInt64();
+            string perso = doc.RootElement.TryGetProperty("perso", out var p) ? p.GetString() ?? "dave" : "dave";
+            _perso = new string(perso.Where(char.IsLetterOrDigit).ToArray());   // sécurité : lettres et chiffres seulement
+
+            var liensCoches = new HashSet<long>();
+            if (doc.RootElement.TryGetProperty("liens", out var tab) && tab.ValueKind == System.Text.Json.JsonValueKind.Array)
+                foreach (var x in tab.EnumerateArray())
+                    if (x.ValueKind == System.Text.Json.JsonValueKind.Number) liensCoches.Add(x.GetInt64());
+
+            _lecteur.Doc = _doc;
+            _lecteur.IdVue = idVue;
+            _lecteur.Liens = liensCoches;
+            _lecteur.Fini = async (res, erreur) =>
+            {
+                try
+                {
+                    if (res == null) { _web.CoreWebView2.PostWebMessageAsString(erreur ?? "Something went wrong."); return; }
+                    if (res.NbTriangles == 0)
+                    {
+                        _web.CoreWebView2.PostWebMessageAsString("No geometry was found in this view. Pick another 3D view.");
+                        return;
+                    }
+                    File.WriteAllText(Path.Combine(_dossier, "scene.json"), res.Json);
+                    // Le jeu s'affiche dans sa propre page (créée au premier lancement), le menu reste chargé derrière
+                    _jeu.Visibility = System.Windows.Visibility.Visible;
+                    _web.Visibility = System.Windows.Visibility.Collapsed;
+                    if (_jeu.CoreWebView2 == null)
+                    {
+                        await _jeu.EnsureCoreWebView2Async();
+                        Preparer(_jeu);
+                    }
+                    _jeu.CoreWebView2.Navigate($"https://davetools.local/index.html?v={DateTime.Now.Ticks}&perso={_perso}");
+                    _jeuExiste = true;
+                    _jeu.Focus();
+                }
+                catch (Exception ex)
+                {
+                    _web.CoreWebView2.PostWebMessageAsString("Something went wrong: " + ex.Message);
+                }
+            };
+            _evenement.Raise();
+        }
+        catch (Exception ex)
+        {
+            _web.CoreWebView2.PostWebMessageAsString("Something went wrong: " + ex.Message);
+        }
     }
 
     /// <summary>

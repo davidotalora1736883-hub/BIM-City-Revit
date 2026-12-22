@@ -1,0 +1,623 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>BIM City - Revit Edition</title>
+<style>
+    * { box-sizing: border-box; }
+    html, body { margin: 0; height: 100%; overflow: hidden; background: #1a0f08; color: #fff3cf;
+                 font-family: 'Segoe UI', Arial, sans-serif; user-select: none; }
+    #fond { position: fixed; inset: 0;
+            background: radial-gradient(ellipse 60% 45% at 68% 78%, #ffe9a8 0%, #ffb25e 22%, rgba(255,140,60,0) 60%),
+                        linear-gradient(#1b0e07 0%, #4a2412 30%, #a2491f 60%, #e98a3f 80%, #ffc477 100%); }
+    #ville { position: fixed; left: 0; bottom: 0; width: 100%; height: 34%; }
+    #voile { position: fixed; inset: 0; background: linear-gradient(90deg, rgba(20,10,5,.78) 0, rgba(20,10,5,.35) 40%, rgba(20,10,5,.15) 100%); }
+
+    #page { position: fixed; inset: 0; display: flex; padding: 26px 30px 24px; gap: 28px; }
+    #gauche { width: 290px; flex: none; display: flex; flex-direction: column; }
+    #logo { font-family: 'Arial Black', Impact, sans-serif; line-height: .86; transform: skewX(-8deg); margin: 2px 0 30px 6px; }
+    #logo .a { display: block; font-size: 74px; letter-spacing: 2px; color: #fff3cf; -webkit-text-stroke: 3px #2a1408; paint-order: stroke fill;
+               text-shadow: 3px 3px 0 #2a1408, 0 0 16px #ff9a3c; }
+    #logo .b { display: block; font-size: 52px; letter-spacing: 7px; margin-left: 6px; color: #ff9a3c; -webkit-text-stroke: 3px #2a1408; paint-order: stroke fill;
+               text-shadow: 3px 3px 0 #2a1408; }
+    #logo .c { display: block; font: 700 12px 'Segoe UI', sans-serif; letter-spacing: 6px; margin: 8px 0 0 8px; color: #fff3cf; text-shadow: 1px 1px 0 #2a1408; }
+
+    .onglet { all: unset; cursor: pointer; display: block; padding: 11px 16px; margin: 3px 0; font: italic 900 21px 'Arial Black', Impact, sans-serif;
+              letter-spacing: 1px; text-transform: uppercase; color: #fff3cf; text-shadow: 2px 2px 0 #2a1408;
+              border-left: 6px solid transparent; transition: background .15s, transform .15s; }
+    .onglet:hover { background: rgba(255,178,94,.2); transform: translateX(4px); }
+    .onglet.actif { background: rgba(255,243,207,.93); color: #2a1408; text-shadow: none; border-left-color: #ff7a1f; }
+    #bas-gauche { margin-top: auto; font-size: 12px; line-height: 1.5; color: #ffd9a6; opacity: .8; text-shadow: 1px 1px 2px #000; }
+    #quitter { margin-top: 10px; }
+
+    #droite { flex: 1; min-width: 0; background: rgba(24,12,6,.78); border: 3px solid #1a0f08; box-shadow: 0 0 0 2px #ffb25e66, 0 12px 40px rgba(0,0,0,.45);
+              border-radius: 6px; padding: 26px 32px; overflow-y: auto; backdrop-filter: blur(3px); }
+    .ecran { display: none; }
+    .ecran.actif { display: block; animation: apparait .25s ease; }
+    @keyframes apparait { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
+    h2 { margin: 0 0 14px; font: italic 900 30px 'Arial Black', Impact, sans-serif; letter-spacing: 1px; text-transform: uppercase; color: #fff3cf; text-shadow: 2px 2px 0 #000; }
+    h3 { margin: 22px 0 8px; font: 800 15px 'Segoe UI', sans-serif; letter-spacing: 3px; text-transform: uppercase; color: #ffb25e; }
+    p, li { font-size: 16px; line-height: 1.55; color: #f6e6c6; }
+    p { margin: 0 0 12px; }
+    ul { margin: 0 0 12px; padding-left: 22px; }
+    .note { font-size: 13px; color: #d9b98a; }
+    a, b { color: #ffd28a; }
+
+    select { width: 100%; padding: 12px 14px; font: 600 16px 'Segoe UI', sans-serif; color: #fff3cf; background: #2a1608; border: 2px solid #ffb25e88; border-radius: 4px; outline: none; cursor: pointer; }
+    select:focus { border-color: #ffb25e; }
+
+    #liens { display: flex; flex-direction: column; gap: 6px; max-height: 130px; overflow-y: auto; }
+    .lien { display: flex; align-items: center; gap: 12px; padding: 6px 14px; background: rgba(255,243,207,.06); border: 2px solid #4a2a14; border-radius: 4px; cursor: pointer; font: 600 15px 'Segoe UI', sans-serif; color: #f6e6c6; }
+    .lien:hover:not(.off) { border-color: #ffb25e99; }
+    .lien input { width: 18px; height: 18px; accent-color: #ff9a3c; cursor: pointer; flex: none; }
+    .lien.off { opacity: .5; cursor: default; }
+    .lien.off input { cursor: default; }
+
+    #deux { display: grid; grid-template-columns: 1fr 1fr; gap: 0 26px; }
+    #deux h3 { margin-top: 10px; }
+    #ecran-play h2 { margin-bottom: 4px; font-size: 26px; }
+    #ecran-play h3 { margin: 12px 0 6px; }
+    #persos { display: flex; gap: 12px; flex-wrap: nowrap; }
+    .perso { flex: 1 1 0; min-width: 0; background: rgba(255,243,207,.06); border: 3px solid #4a2a14; border-radius: 6px; padding: 8px; text-align: center; cursor: pointer; transition: border-color .15s, transform .15s; }
+    .perso:hover:not(.bientot) { transform: translateY(-3px); border-color: #ffb25e99; }
+    .perso.choisi { border-color: #ffb25e; background: rgba(255,178,94,.16); box-shadow: 0 0 18px #ff9a3c55; }
+    .perso.bientot { cursor: default; opacity: .55; }
+    .perso .cadre { height: 200px; display: flex; align-items: center; justify-content: center; position: relative; }
+    .perso canvas { width: 100%; height: 100%; display: block; position: relative; z-index: 1; }
+    .perso.fete .cadre::before { content: ''; position: absolute; inset: 0; border-radius: 4px; z-index: 0;
+        background: radial-gradient(circle at 25% 30%, #ff2d95cc, transparent 55%), radial-gradient(circle at 78% 62%, #27e6ffcc, transparent 55%), radial-gradient(circle at 50% 100%, #ffe14daa, transparent 60%);
+        opacity: .5; animation: fete 2.4s linear infinite; }
+    @keyframes fete { from { filter: hue-rotate(0deg); } to { filter: hue-rotate(360deg); } }
+    .perso .nom { font: italic 900 17px 'Arial Black', Impact, sans-serif; text-transform: uppercase; margin-top: 6px; }
+    .perso .desc { font-size: 12px; color: #d9b98a; }
+    .perso .vide { font: 900 72px 'Arial Black', sans-serif; color: #4a2a14; text-shadow: 2px 2px 0 #000; }
+
+    #boutons { display: flex; flex-wrap: wrap; gap: 0 22px; align-items: flex-start; }
+    #retour { all: unset; cursor: pointer; display: block; margin: 14px 0 6px; padding: 13px 34px; text-align: center; font: italic 900 20px 'Arial Black', Impact, sans-serif; letter-spacing: 3px; text-transform: uppercase;
+              color: #2a1408; background: linear-gradient(#bff0a8, #6fcf5a); border: 3px solid #1a0f08; border-radius: 6px; box-shadow: 0 5px 0 #2f7a22, 0 0 24px #6fcf5a66; }
+    #retour:hover { transform: translateY(-2px); }
+    #retour:active { transform: translateY(3px); box-shadow: 0 2px 0 #2f7a22; }
+    #lancer { all: unset; cursor: pointer; display: block; margin: 14px 0 6px; padding: 13px 34px; text-align: center;
+              font: italic 900 24px 'Arial Black', Impact, sans-serif; letter-spacing: 3px; text-transform: uppercase;
+              color: #2a1408; background: linear-gradient(#fff3cf, #ffc477); border: 3px solid #1a0f08; box-shadow: 0 5px 0 #8a3f12, 0 0 24px #ff9a3c66; border-radius: 4px; transition: transform .1s, box-shadow .1s; }
+    #lancer:hover { transform: translateY(-2px); box-shadow: 0 7px 0 #8a3f12, 0 0 32px #ff9a3c99; }
+    #lancer:active { transform: translateY(3px); box-shadow: 0 2px 0 #8a3f12; }
+    #lancer.occupe { pointer-events: none; opacity: .7; }
+    #etat { min-height: 22px; font-size: 14px; color: #ffd28a; }
+    #etat.erreur { color: #ff9a8a; }
+
+    table { width: 100%; border-collapse: collapse; }
+    td { padding: 9px 12px; font-size: 15px; border-bottom: 1px solid #ffffff14; }
+    tr:nth-child(odd) td { background: rgba(0,0,0,.25); }
+    td:last-child { text-align: right; font-weight: 800; color: #ffd28a; white-space: nowrap; }
+    .etape { display: flex; gap: 14px; margin: 0 0 14px; }
+    .etape .n { flex: none; width: 34px; height: 34px; border-radius: 50%; background: #ffb25e; color: #2a1408; font: 900 17px 'Arial Black'; display: flex; align-items: center; justify-content: center; }
+</style>
+<script type="importmap">
+{ "imports": {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
+} }
+</script>
+</head>
+<body>
+<div id="fond"></div>
+<svg id="ville" preserveAspectRatio="none" viewBox="0 0 1200 300"></svg>
+<div id="voile"></div>
+
+<div id="page">
+  <div id="gauche">
+    <div id="logo"><span class="a">BIM</span><span class="b">CITY</span><span class="c">REVIT EDITION</span></div>
+    <button class="onglet actif" data-ecran="play">Play</button>
+    <button class="onglet" data-ecran="about">About</button>
+    <button class="onglet" data-ecran="build">Inspiration &amp; build</button>
+    <button class="onglet" data-ecran="controls">Controls</button>
+    <button class="onglet" data-ecran="credits">Credits</button>
+    <div id="bas-gauche">
+      <button class="onglet" id="quitter">Exit</button>
+      <div>By Dave &middot; BIM specialist<br>Your model never leaves your computer.</div>
+    </div>
+  </div>
+
+  <div id="droite">
+
+    <!-- PLAY -->
+    <section class="ecran actif" id="ecran-play">
+      <h2>Ready to explore your model?</h2>
+      <div id="deux">
+        <div>
+          <h3>1 &middot; Choose a view</h3>
+          <select id="vues"></select>
+          <p class="note" style="margin-top:6px">Default: the 3D view open in Revit.</p>
+        </div>
+        <div>
+          <h3>2 &middot; Linked Revit models (optional)</h3>
+          <div id="liens"></div>
+          <p class="note" id="liens-note" style="margin-top:6px">Tick the links to include. If the model gets cut, untick one.</p>
+        </div>
+      </div>
+      <h3>3 &middot; Choose your character</h3>
+      <div id="persos"></div>
+      <div id="boutons">
+        <button id="retour" style="display:none">&#9664; Go back to the game</button>
+        <button id="lancer">Launch a new game</button>
+      </div>
+      <div id="etat"></div>
+    </section>
+
+    <!-- ABOUT -->
+    <section class="ecran" id="ecran-about">
+      <h2>Hi, I'm Dave</h2>
+      <p>I'm a BIM specialist, and I built this application so that <b>anyone can walk through a Revit model like a video game</b>.</p>
+      <p>I think it's a dream we've all had since the first day we touched Revit: stop orbiting around the model and simply step inside it, on foot, and look around like you would in a real building.</p>
+      <p>BIM City turns a 3D view of your project into a small playable world. Doors open, you can sit on the furniture, climb ledges, throw a few punches, and the minimap shows the rooms of your model as you walk through them.</p>
+      <p>It started as a way to learn C# for Revit and turned into a playful way to show that BIM tools can be fun too. Have a look around, and enjoy the walk.</p>
+      <p>The game window stays open next to Revit: click back into Revit at any time to work on your model, then click in the game to keep walking.</p>
+      <h3>Let's talk</h3>
+      <p>Questions, suggestions, ideas for new features? I'd love to hear from you. Find me on LinkedIn:<br><a href="https://www.linkedin.com/in/davidota" target="_blank" rel="noopener" id="lien-linkedin">linkedin.com/in/davidota</a></p>
+      <p class="note">Everything runs locally on your computer. Your model is never uploaded anywhere.</p>
+    </section>
+
+    <!-- INSPIRATION & BUILD -->
+    <section class="ecran" id="ecran-build">
+      <h2>Inspiration &amp; how it was built</h2>
+      <h3>Inspiration</h3>
+      <ul>
+        <li>The idea of walking <i>inside</i> a BIM model instead of orbiting around it, inspired by the work of <b>Nikolai Davydov</b>.</li>
+        <li>The sunset atmosphere and the HUD of the classic open-world games of the 2000s, in particular <b>GTA San Andreas</b>. This project is only inspired by that look and has no connection to Rockstar Games.</li>
+      </ul>
+      <h3>How it was built</h3>
+      <div class="etape"><div class="n">1</div><p><b>A Revit add-in in C#.</b> A command in the ribbon reads the chosen 3D view with the Revit API: walls, floors, furniture, doors, glass and rooms.</p></div>
+      <div class="etape"><div class="n">2</div><p><b>A 3D engine in a window.</b> The geometry is sent to a WebView2 window running Three.js, with collisions, physics, climbing and animations.</p></div>
+      <div class="etape"><div class="n">3</div><p><b>A character made with AI.</b> The character image was created with ChatGPT, then turned into a 3D model with Meshy and animated on a standard humanoid skeleton.</p></div>
+      <div class="etape"><div class="n">4</div><p><b>Built step by step with Claude (Anthropic)</b> as a coding partner: from the first script to the HUD and this menu.</p></div>
+    </section>
+
+    <!-- CONTROLS -->
+    <section class="ecran" id="ecran-controls">
+      <h2>Controls</h2>
+      <table>
+        <tr><td>Move</td><td>W A S D</td></tr>
+        <tr><td>Run</td><td>Shift</td></tr>
+        <tr><td>Look around</td><td>Mouse</td></tr>
+        <tr><td>Jump</td><td>Space</td></tr>
+        <tr><td>Climb a ledge or a low wall</td><td>Space again while in the air, close to it</td></tr>
+        <tr><td>Punch (keep it pressed for a combo)</td><td>Left click</td></tr>
+        <tr><td>Open or close a door</td><td>Right click</td></tr>
+        <tr><td>Sit down / stand up (aim at a chair or a sofa)</td><td>F</td></tr>
+        <tr><td>Dance</td><td>G</td></tr>
+        <tr><td>Orbit view (see the whole model)</td><td>O</td></tr>
+        <tr><td>When the game opens in orbit view: choose where your character appears</td><td>Double-click on the ground</td></tr>
+        <tr><td>Back to the main menu</td><td>M</td></tr>
+        <tr><td>Release the mouse (to click in Revit or another window)</td><td>Esc</td></tr>
+        <tr><td>Work in Revit while the game stays open</td><td>Just click in Revit</td></tr>
+      </table>
+      <p class="note" style="margin-top:12px">Stay still for a while and your character gets bored&hellip;</p>
+    </section>
+
+    <!-- CREDITS -->
+    <section class="ecran" id="ecran-credits">
+      <h2>Credits</h2>
+      <ul>
+        <li><b>Concept, code and design:</b> Dave</li>
+        <li><b>Character:</b> concept image created with ChatGPT, then turned into a rigged 3D character with Meshy (CC BY 4.0)</li>
+        <li><b>Inspiration:</b> Nikolai Davydov</li>
+        <li><b>3D engine:</b> Three.js and three-mesh-bvh</li>
+        <li><b>Window:</b> Microsoft WebView2</li>
+        <li><b>Coding partner:</b> Claude, by Anthropic</li>
+      </ul>
+      <p class="note">Inspired by the atmosphere of GTA San Andreas. Not affiliated with, or endorsed by, Rockstar Games.</p>
+    </section>
+  </div>
+</div>
+
+<script type="module">
+import * as THREE from 'three';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+
+// ── Personnages disponibles (ajouter ici les amis quand leur modèle existe) ──
+const PERSOS = [
+    { id: 'dave',  nom: 'Dave',     desc: 'BIM specialist', fichier: 'modeles/Dave_Perso.glb' },
+    { id: 'camilo', nom: 'Camilo',   desc: 'Project Coordinator, Engineer', fichier: 'modeles/Camilo_Perso.glb' },
+    { id: 'carlitos', nom: 'Carlitos', desc: 'Crane Operator', fichier: 'modeles/Carlitos_Perso.glb' },
+    { id: 'gabriel', nom: 'Gabriel', desc: 'Electrical Engineer', fichier: 'modeles/Gabriel_Perso.glb' },
+];
+let persoChoisi = 'dave';
+
+const $ = s => document.querySelector(s);
+const web = window.chrome?.webview;
+
+// ── Skyline dessinée à la main (aléatoire fixe) ──
+(function ville() {
+    let graine = 7; const alea = () => (graine = (graine * 16807) % 2147483647) / 2147483647;
+    let x = 0, svg = '';
+    while (x < 1200) {
+        const l = 30 + alea() * 70, h = 60 + alea() * 190, teinte = alea() < .5 ? '#1d0d06' : '#2a1308';
+        svg += `<rect x="${x}" y="${300 - h}" width="${l}" height="${h}" fill="${teinte}"/>`;
+        if (alea() < .35) svg += `<rect x="${x + l * .45}" y="${300 - h - 26}" width="3" height="26" fill="${teinte}"/>`;
+        for (let fy = 300 - h + 10; fy < 290; fy += 14)
+            for (let fx = x + 6; fx < x + l - 8; fx += 12)
+                if (alea() < .13) svg += `<rect x="${fx}" y="${fy}" width="5" height="6" fill="#ffc477" opacity="${.35 + alea() * .5}"/>`;
+        x += l + alea() * 6;
+    }
+    $('#ville').innerHTML = svg + '<rect x="0" y="286" width="1200" height="14" fill="#140a05"/>';
+})();
+
+// ── Onglets ──
+document.querySelectorAll('.onglet[data-ecran]').forEach(b => b.addEventListener('click', () => {
+    document.querySelectorAll('.onglet[data-ecran]').forEach(o => o.classList.toggle('actif', o === b));
+    document.querySelectorAll('.ecran').forEach(e => e.classList.toggle('actif', e.id === 'ecran-' + b.dataset.ecran));
+}));
+$('#quitter').addEventListener('click', () => web ? web.postMessage('fermer') : window.close());
+
+// ── Vues 3D du projet (écrites par Revit dans menu_data.json) ──
+async function chargerVues() {
+    let d = { vues: [], actif: null };
+    try { d = await (await fetch('menu_data.json?v=' + Date.now())).json(); } catch { /* ouvert hors Revit */ }
+    // Liens Revit du projet
+    const zl = $('#liens');
+    const liens = d.liens ?? [];
+    if (!liens.length) { zl.innerHTML = ''; $('#liens-note').textContent = 'No linked Revit models in this project.'; }
+    for (const l of liens) {
+        const e = document.createElement('label');
+        e.className = 'lien' + (l.charge ? '' : ' off');
+        const c = document.createElement('input');
+        c.type = 'checkbox'; c.value = l.id; c.disabled = !l.charge;
+        const t = document.createElement('span');
+        t.textContent = l.nom + (l.charge ? '' : '  (not loaded)');
+        e.append(c, t); zl.append(e);
+    }
+    const sel = $('#vues');
+    if (!d.vues.length) { sel.innerHTML = '<option value="">No 3D view found</option>'; return; }
+    const actif = d.vues.find(v => v.id === d.actif);
+    sel.innerHTML = '';
+    if (actif) sel.add(new Option('Active view: ' + actif.nom + '  (default)', actif.id));
+    for (const v of d.vues) if (!actif || v.id !== actif.id) sel.add(new Option(v.nom, v.id));
+}
+chargerVues();
+
+// ── Cartes de personnages avec aperçu 3D (Idle) ──
+const cartes = {};
+for (const p of PERSOS) {
+    const c = document.createElement('div');
+    c.className = 'perso' + (p.bientot ? ' bientot' : '') + (p.id === persoChoisi ? ' choisi' : '');
+    c.innerHTML = `<div class="cadre">${p.bientot ? '<div class="vide">?</div>' : '<canvas></canvas>'}</div><div class="nom">${p.nom}</div><div class="desc">${p.desc}</div>`;
+    if (!p.bientot) c.addEventListener('click', () => {
+        persoChoisi = p.id;
+        for (const k in cartes) cartes[k].classList.toggle('choisi', k === p.id);
+    });
+    $('#persos').appendChild(c); cartes[p.id] = c;
+}
+// ── Poses du menu (petits mouvements + accessoires, voir poses.js du projet) ──
+// <<POSES
+// ── Poses du menu : petits mouvements par-dessus la pose d'attente (Idle) ──
+// Chaque personnage a un mouvement simple + un accessoire (laptop, montre, cigarette, lumières de fête).
+
+const D = Math.PI / 180;
+const V = (x, y, z) => new THREE.Vector3(x, y, z);
+const lisse = x => x * x * (3 - 2 * x);
+
+// Valeur animée qui boucle : cles = [[temps, valeur], ...] (le dernier temps = la durée du cycle)
+function kf(t, cles) {
+    const T = cles[cles.length - 1][0];
+    t = ((t % T) + T) % T;
+    for (let i = 1; i < cles.length; i++) {
+        if (t <= cles[i][0]) {
+            const [a, va] = cles[i - 1], [b, vb] = cles[i];
+            const u = Math.min(Math.max((t - a) / ((b - a) || 1), 0), 1);
+            return va + (vb - va) * lisse(u);
+        }
+    }
+    return cles[cles.length - 1][1];
+}
+
+// Petit sprite rond et flou (fumée)
+function textureFumee() {
+    const c = document.createElement('canvas'); c.width = c.height = 64;
+    const g = c.getContext('2d');
+    const r = g.createRadialGradient(32, 32, 2, 32, 32, 30);
+    r.addColorStop(0, 'rgba(255,255,255,0.9)'); r.addColorStop(0.5, 'rgba(235,235,235,0.35)'); r.addColorStop(1, 'rgba(220,220,220,0)');
+    g.fillStyle = r; g.fillRect(0, 0, 64, 64);
+    return new THREE.CanvasTexture(c);
+}
+
+function creerPose(id, ctx) {
+    const { modele, scene } = ctx;
+    const B = n => ctx.os(n);
+    const base = {};
+    const fige = noms => { for (const n of noms) base[n] = B(n).quaternion.clone(); };
+    const remet = noms => { for (const n of noms) B(n).quaternion.copy(base[n]); };
+    const tourne = (n, x = 0, y = 0, z = 0) =>
+        B(n).quaternion.multiply(new THREE.Quaternion().setFromEuler(new THREE.Euler(x * D, y * D, z * D)));
+
+    // Point du modèle (repère du personnage, en mètres) -> monde
+    const monde = (x, y, z) => modele.localToWorld(V(x, y, z));
+    const dirM = (x, y, z) => V(x, y, z).applyQuaternion(modele.quaternion);   // direction du modèle -> monde
+
+    // Oriente un os pour que la direction os -> enfant pointe vers la cible (monde)
+    const wq = new THREE.Quaternion(), pq = new THREE.Quaternion(), dq = new THREE.Quaternion();
+    function viser(os, enfant, cible) {
+        os.updateWorldMatrix(true, false);
+        const p = os.getWorldPosition(V(0, 0, 0)), c = enfant.getWorldPosition(V(0, 0, 0));
+        const cur = c.sub(p).normalize(), want = cible.clone().sub(p).normalize();
+        dq.setFromUnitVectors(cur, want);
+        os.getWorldQuaternion(wq);
+        os.parent.getWorldQuaternion(pq).invert();
+        os.quaternion.copy(pq.multiply(dq.multiply(wq)));
+        os.updateMatrixWorld(true);
+    }
+    // Bras à deux segments : la main (poignet) va à la cible, le coude vers « pole » (monde)
+    function bras(cote, cible, pole) {
+        const A = B(cote + 'Arm'), F = B(cote + 'ForeArm'), H = B(cote + 'Hand');
+        modele.updateMatrixWorld(true);
+        const a = A.getWorldPosition(V(0, 0, 0)), f = F.getWorldPosition(V(0, 0, 0)), h = H.getWorldPosition(V(0, 0, 0));
+        const l1 = a.distanceTo(f), l2 = f.distanceTo(h);
+        const aT = cible.clone().sub(a);
+        const d = Math.min(Math.max(aT.length(), Math.abs(l1 - l2) + 0.01), l1 + l2 - 0.005);
+        const dir = aT.normalize();
+        const x = (l1 * l1 - l2 * l2 + d * d) / (2 * d);
+        const hh = Math.sqrt(Math.max(l1 * l1 - x * x, 0));
+        const n = pole.clone().sub(dir.clone().multiplyScalar(pole.dot(dir))).normalize();
+        const coude = a.clone().add(dir.clone().multiplyScalar(x)).add(n.multiplyScalar(hh));
+        viser(A, F, coude);
+        viser(F, H, a.clone().add(dir.clone().multiplyScalar(d)));
+    }
+    const mat = (couleur, extra = {}) => new THREE.MeshLambertMaterial({ color: couleur, ...extra });
+
+    if (id === 'idle') return { clip: 'Idle', controles: [], init() { }, update() { } };
+
+    // ───────── Gabriel : la fête (danse hip-hop + lumières de couleur) ─────────
+    if (id === 'gabriel') {
+        const lumieres = [0xff2d95, 0x27e6ff, 0xffe14d].map((c, i) => {
+            const l = new THREE.PointLight(c, 9, 6, 1.6);
+            scene.add(l);
+            return l;
+        });
+        return {
+            clip: 'Hip_Hop_Dance_3', controles: [], fete: true,
+            init() { },
+            update(t) {
+                lumieres.forEach((l, i) => {
+                    const a = t * (1.6 + i * 0.5) + i * 2.1;
+                    l.position.set(Math.cos(a) * 1.6, 1.0 + Math.sin(a * 1.3) * 0.7, 1.2 + Math.sin(a) * 0.9);
+                    l.intensity = 5 + 5 * Math.max(0, Math.sin(t * 7 + i * 2));
+                });
+            },
+        };
+    }
+
+    // ───────── Camilo : il attend… regarde au loin, sa montre, tape du pied ─────────
+    if (id === 'camilo') {
+        const controles = ['Spine2', 'Neck', 'Head', 'LeftArm', 'LeftForeArm', 'LeftHand', 'RightFoot', 'RightToeBase'];
+        // montre : un bracelet + un cadran sur le poignet gauche
+        const montre = new THREE.Group();
+        const bracelet = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.04, 0.034, 16, 1, true), mat(0x3a2a1a, { side: THREE.DoubleSide }));
+        const cadran = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.03, 0.014, 20), mat(0xf2e6c0, { emissive: 0x777766 }));
+        const ang = 180 * D;       // cadran sur le dessus du poignet
+        cadran.position.set(0.04 * Math.sin(ang), 0, 0.04 * Math.cos(ang)); cadran.rotation.set(Math.PI / 2, 0, 0); cadran.rotation.y = ang;
+        montre.add(bracelet, cadran);
+        const lg = B('LeftHand').position.length();
+        const avantBras = B('LeftForeArm');
+        montre.position.set(0, lg - 0.045, 0);
+        avantBras.add(montre);
+        return {
+            clip: 'Idle', gele: 0.5, controles,
+            init() { fige(controles); },
+            update(t) {
+                remet(controles);
+                tourne('Spine2', 0.8 * Math.sin(t * 1.7), 0, 0);
+                // cycle de 9 s : regarde au loin (gauche/droite) puis vérifie sa montre
+                const montreHaut = kf(t, [[0, 0], [4.2, 0], [5.0, 1], [7.0, 1], [7.8, 0], [9, 0]]);
+                const lacet = 32 * Math.sin(t * 0.55) * (1 - montreHaut);
+                tourne('Neck', 0, lacet * 0.4, 0);
+                tourne('Head', -4 * (1 - montreHaut) + 16 * montreHaut, lacet * 0.6 + 14 * montreHaut, 0);
+                B('Hips').updateMatrixWorld(true);
+                if (montreHaut > 0.001) {
+                    const cible = monde(0.17, 1.27, 0.2);
+                    const repos = B('LeftHand').getWorldPosition(V(0, 0, 0));
+                    bras('Left', repos.clone().lerp(cible, montreHaut), dirM(0.9, -0.9, -0.5));
+                }
+                // le pied droit tape (talon au sol)
+                const tap = 0.5 + 0.5 * Math.sin(t * 2 * Math.PI * 2.1);
+                tourne('RightFoot', -16 * tap * (1 - 0.0), 0, 0);
+            },
+        };
+    }
+
+    // ───────── Carlitos (Peaky Blinder) : cigarette et fumée ─────────
+    if (id === 'carlitos') {
+        const controles = ['Spine2', 'Neck', 'Head', 'RightArm', 'RightForeArm', 'RightHand'];
+        const cig = new THREE.Group();
+        const tube = new THREE.Mesh(new THREE.CylinderGeometry(0.0075, 0.0075, 0.11, 8), mat(0xf4f1e8, { emissive: 0x555555 }));
+        const bout = new THREE.Mesh(new THREE.CylinderGeometry(0.0078, 0.0078, 0.014, 8), mat(0xff6a1a, { emissive: 0xff4400 }));
+        bout.position.y = 0.062;
+        tube.position.y = 0;
+        cig.add(tube, bout);
+        const main = B('RightHand');
+        cig.position.set(0.0, 0.055, 0.015);
+        cig.rotation.set(0, 0, 80 * D);
+        main.add(cig);
+
+        // contre-jour pour que le manteau noir se détache du fond
+        const contre = new THREE.DirectionalLight(0xbfd6ff, 3.2); contre.position.set(-2, 2.5, -2.5); scene.add(contre);
+        const face = new THREE.DirectionalLight(0xffe2b8, 1.6); face.position.set(1.5, 1.6, 3); scene.add(face);
+
+        // fumée : des sprites qui montent, grandissent et s'effacent
+        const tex = textureFumee();
+        const bouffees = [];
+        for (let i = 0; i < 48; i++) {
+            const s = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, transparent: true, opacity: 0, depthWrite: false, color: 0xe9e9e9 }));
+            s.visible = false; scene.add(s);
+            bouffees.push({ s, vie: 0, dure: 1, v: V(0, 0, 0), taille: 0.1 });
+        }
+        let reserve = 0, derniereBouffee = -10, dernierMouv = -10;
+        const emettre = (pos, vit, dure, taille) => {
+            const b = bouffees.find(x => x.vie <= 0);
+            if (!b) return;
+            b.vie = b.dure = dure; b.v.copy(vit); b.taille = taille;
+            b.s.position.copy(pos); b.s.visible = true;
+        };
+        return {
+            clip: 'Idle', gele: 0.5, controles,
+            init() { fige(controles); },
+            update(t, dt) {
+                remet(controles);
+                tourne('Spine2', 0.8 * Math.sin(t * 1.7), 0, 0);
+                // cycle de 9 s : cigarette au bas du corps, à la bouche (inspire), baisse, souffle la fumée
+                const haut = kf(t, [[0, 0], [2.6, 0], [3.4, 1], [4.6, 1], [5.4, 0], [9, 0]]);
+                const souffle = kf(t, [[0, 0], [5.2, 0], [5.6, 1], [7.0, 1], [7.6, 0], [9, 0]]);
+                tourne('Head', -14 * souffle + 4 * haut, 0, 0);
+                tourne('Neck', -4 * souffle, 0, 0);
+                B('Hips').updateMatrixWorld(true);
+                const bas = monde(-0.2, 0.95, 0.13), bouche = monde(-0.06, 1.54, 0.17);
+                bras('Right', bas.clone().lerp(bouche, haut), dirM(-1, -0.8, -0.5));
+                // fumée continue du bout de la cigarette + grosse bouffée en soufflant
+                cig.updateWorldMatrix(true, false);
+                const bout3 = bout.getWorldPosition(V(0, 0, 0));
+                reserve += dt;
+                if (reserve > 0.16) { reserve = 0; emettre(bout3, V(0.01, 0.16, 0), 1.8, 0.05); }
+                if (souffle > 0.6 && t - derniereBouffee > 0.07) {
+                    derniereBouffee = t;
+                    const tete = B('Head').getWorldPosition(V(0, 0, 0));
+                    const sortie = monde(-0.03, 1.55, 0.2);
+                    emettre(sortie, V((Math.random() - 0.5) * 0.08, 0.2 + Math.random() * 0.1, 0.18 + Math.random() * 0.1), 2.2, 0.09);
+                }
+                for (const b of bouffees) {
+                    if (b.vie <= 0) { b.s.visible = false; continue; }
+                    b.vie -= dt;
+                    const u = 1 - b.vie / b.dure;
+                    b.s.position.addScaledVector(b.v, dt);
+                    b.v.x += (Math.random() - 0.5) * 0.02 * dt * 60 * 0.05;
+                    const e = b.taille * (1 + u * 3.2);
+                    b.s.scale.set(e, e, 1);
+                    b.s.material.opacity = Math.max(0, 0.55 * (1 - u) * Math.min(u * 8, 1));
+                }
+                bout.material.emissiveIntensity = 1 + 1.2 * haut;
+            },
+        };
+    }
+
+    // ───────── Dave : il tape sur son laptop ─────────
+    if (id === 'dave') {
+        const doigtsD = ['Index', 'Middle', 'Ring', 'Pinky'].flatMap(f => [1, 2, 3].map(i => `RightHand${f}${i}`));
+        const controles = ['Neck', 'Head', 'Spine1', 'Spine2', 'LeftArm', 'LeftForeArm', 'LeftHand', 'RightArm', 'RightForeArm', 'RightHand', ...doigtsD].filter(n => B(n));   // le modèle de Dave n'a pas de doigts : on garde ceux qui existent
+        // laptop (repère du personnage : +z = devant)
+        const pc = new THREE.Group();
+        const clavier = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.018, 0.22), mat(0xaeb3bb));
+        const touches = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.004, 0.14), mat(0x2b2f36));
+        touches.position.set(0, 0.011, 0.025);
+        const charniere = new THREE.Group(); charniere.position.set(0, 0.009, 0.11);      // charnière du côté opposé à Dave
+        const ecran = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.21, 0.01), mat(0x70757f));
+        ecran.position.set(0, 0.105, 0);
+        const lumiere = new THREE.Mesh(new THREE.PlaneGeometry(0.29, 0.18), new THREE.MeshBasicMaterial({ color: 0x6fd0ff }));
+        lumiere.position.set(0, 0.105, -0.0056); lumiere.rotation.y = Math.PI;     // l'écran regarde vers Dave
+        charniere.add(ecran, lumiere);
+        charniere.rotation.x = 16 * D;                                               // écran incliné vers l'arrière
+        pc.add(clavier, touches, charniere);
+        pc.position.set(0.03, 1.08, 0.36);
+        pc.rotation.y = 0.8;                                          // de biais : on voit la main qui tape
+        modele.add(pc);
+        const lueur = new THREE.PointLight(0x7fd0ff, 1.6, 1.3, 1.5); lueur.position.set(0, 1.3, 0.28); modele.add(lueur);
+        // petite lueur de l'écran sur le visage
+        return {
+            clip: 'Idle', gele: 0.5, controles,
+            init() { fige(controles); },
+            update(t) {
+                remet(controles);
+                tourne('Spine1', 2.5 * Math.sin(t * 0.8), 4 * Math.sin(t * 0.45), 0);
+                tourne('Head', 24 + 3 * Math.sin(t * 1.1), 4 * Math.sin(t * 0.6), 0);
+                tourne('Neck', 6, 0, 0);
+                B('Hips').updateMatrixWorld(true);
+                // gauche : porte le laptop (main sous le clavier) ; droite : tape
+                const tape = Math.sin(t * 17) * 0.004;
+                pc.updateMatrixWorld(true);
+                const surPC = (x, y, z) => pc.localToWorld(V(x, y, z));
+                bras('Left', surPC(-0.11, -0.03, 0.02), dirM(1, -0.8, -0.3));
+                bras('Right', surPC(0.07 + 0.02 * Math.sin(t * 1.9), 0.075 + tape, -0.1), dirM(-1, -0.8, -0.3));
+                // le poignet « pianote » ; si le modèle a des doigts, ils bougent aussi
+                B('RightHand').updateMatrixWorld(true);
+                tourne('RightHand', 7 * Math.sin(t * 15) + 3 * Math.sin(t * 9.3), 0, 4 * Math.sin(t * 5.1));
+                const phases = [0, 1.9, 3.7, 5.1];
+                ['Index', 'Middle', 'Ring', 'Pinky'].forEach((f, k) => {
+                    const a = Math.max(0, Math.sin(t * 13 + phases[k])) * 28;
+                    for (const i of [1, 2, 3]) if (B(`RightHand${f}${i}`)) tourne(`RightHand${f}${i}`, a * (i === 1 ? 0.7 : 1), 0, 0);
+                });
+            },
+        };
+    }
+    return null;
+}
+
+// POSES>>
+
+let clipsDave = null;       // les animations viennent toutes du fichier de Dave (même squelette)
+async function apercu(p) {
+    const canvas = cartes[p.id].querySelector('canvas');
+    try {
+        const rd = new THREE.WebGLRenderer({ canvas, alpha: true, antialias: true });
+        rd.setPixelRatio(Math.min(devicePixelRatio, 2));
+        const w = canvas.clientWidth || 150, h = canvas.clientHeight || 210;
+        rd.setSize(w, h, false);
+        const sc = new THREE.Scene();
+        const cam = new THREE.PerspectiveCamera(30, w / h, 0.1, 50); cam.position.set(0, 1.0, 3.9); cam.lookAt(0, 0.97, 0);
+        sc.add(new THREE.HemisphereLight(0xffdcae, 0x8a6240, 1.5));
+        const sol = new THREE.DirectionalLight(0xffb25e, 2.2); sol.position.set(2, 2, 3); sc.add(sol);
+        const gltf = await new GLTFLoader().loadAsync(p.fichier + '?v=' + Date.now());
+        const m = gltf.scene; sc.add(m);
+        m.traverse(o => { if (o.isMesh) { o.frustumCulled = false; const a = o.material; o.material = new THREE.MeshLambertMaterial({ map: a.map ?? null }); } });
+        if (!clipsDave) clipsDave = p.id === 'dave' ? gltf.animations : (await new GLTFLoader().loadAsync(PERSOS[0].fichier + '?v=' + Date.now())).animations;
+
+        // la pose propre à chaque personnage (laptop, montre, cigarette, fête)
+        const os = {}; m.traverse(o => { if (o.isBone) os[o.name.replace('mixamorig', '')] = o; });
+        let pose = null;
+        try { pose = creerPose(p.id, { modele: m, scene: sc, os: n => os[n] }); } catch (e) { console.warn('Pose', p.id, e); }
+        if (pose?.fete) cartes[p.id].classList.add('fete');
+
+        const source = clipsDave.find(a => a.name === (pose?.clip ?? 'Idle')) ?? clipsDave[0];
+        let mixer = null;
+        if (source) {
+            const clip = source.clone();
+            if (pose) { const sans = new Set(pose.controles.map(n => 'mixamorig' + n)); clip.tracks = clip.tracks.filter(t => !sans.has(t.name.split('.')[0])); }
+            for (const t of clip.tracks) if (/Hips\.position$/.test(t.name)) { const v = t.values, x0 = v[0], z0 = v[2]; for (let i = 0; i < v.length; i += 3) { v[i] = x0; v[i + 2] = z0; } }
+            mixer = new THREE.AnimationMixer(m);
+            const action = mixer.clipAction(clip); action.play();
+            if (pose?.gele != null) { action.time = pose.gele; action.paused = true; }
+            mixer.update(0);
+            try { pose?.init(); } catch (e) { console.warn('Pose init', p.id, e); pose = null; }
+        }
+        const hor = new THREE.Clock(); let t = 0;
+        rd.setAnimationLoop(() => {
+            const dt = Math.min(hor.getDelta(), 0.1); t += dt;
+            mixer?.update(dt);
+            m.rotation.y = p.id === 'gabriel' ? Math.sin(t * 0.6) * 0.55 : 0;   // seul Gabriel tourne, les autres restent de face
+            m.updateMatrixWorld(true);
+            try { pose?.update(t, dt); } catch (e) { console.warn('Pose', p.id, e); pose = null; }
+            rd.render(sc, cam);
+        });
+    } catch (e) { cartes[p.id].querySelector('.cadre').innerHTML = '<div class="vide">' + p.nom[0] + '</div>'; console.error(e); }
+}
+// Dave d'abord (ses animations servent à tous), puis les autres
+(async () => { await apercu(PERSOS[0]); for (const p of PERSOS.slice(1)) if (!p.bientot) await apercu(p); })();
+
+// ── Lancer ──
+$('#lancer').addEventListener('click', () => {
+    const vue = $('#vues').value;
+    if (!vue) { $('#etat').className = 'erreur'; $('#etat').textContent = 'No 3D view available in this project.'; return; }
+    $('#lancer').classList.add('occupe');
+    $('#etat').className = ''; $('#etat').textContent = 'Building your city… reading the model from Revit (big projects can take a few seconds).';
+    // on laisse le temps à la page de s'afficher avant que Revit ne travaille
+    setTimeout(() => web ? web.postMessage(JSON.stringify({ action: 'lancer', vue: Number(vue), perso: persoChoisi, liens: [...document.querySelectorAll('#liens input:checked')].map(i => Number(i.value)) })) : ($('#etat').textContent = 'Preview only: open it from Revit to launch.'), 120);
+});
+$('#retour').addEventListener('click', () => web?.postMessage('retour'));
+web?.addEventListener('message', e => {
+    $('#lancer').classList.remove('occupe');
+    if (e.data === 'jeu:oui') {            // on revient d'une partie en cours : on propose de la reprendre
+        $('#retour').style.display = 'block'; $('#etat').className = ''; $('#etat').textContent = '';
+        document.querySelector('.onglet[data-ecran="play"]')?.click();
+        return;
+    }
+    $('#etat').className = 'erreur'; $('#etat').textContent = String(e.data);
+});
+</script>
+</body>
+</html>

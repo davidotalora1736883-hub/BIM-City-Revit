@@ -36,7 +36,10 @@ const DUREE_COUP = 0.35;       // durée du coup de bras (s)
 const INVERSER_CHARNIERE = true;  // si la porte pivote du mauvais côté : mets true
 
 // ── Personnage animé (fichier Gta/Modeles/Dave_Perso.glb) ──
-const FICHIER_PERSO = 'modeles/Dave_Perso.glb';
+// Personnages du menu : ajouter ici les amis quand leur fichier .glb existe dans Gta/Modeles
+// (toutes les animations viennent du fichier de Dave : même squelette Mixamo, donc pas besoin d'animer les autres)
+const PERSOS = { dave: 'modeles/Dave_Perso.glb', camilo: 'modeles/Camilo_Perso.glb', carlitos: 'modeles/Carlitos_Perso.glb', gabriel: 'modeles/Gabriel_Perso.glb' };
+const FICHIER_PERSO = PERSOS[new URLSearchParams(location.search).get('perso') ?? 'dave'] ?? PERSOS.dave;
 const HAUTEUR_MODELE = 1.9;     // taille du personnage dans le fichier GLB (m) : change si le fichier change
 const ANIM_MARCHE_REF = 1.8;   // vitesse (m/s) à laquelle la marche joue à vitesse normale : baisse = pas plus lents
 const ANIM_COURSE_REF = 4.2;   // idem pour la course
@@ -81,8 +84,8 @@ const AMBIANCE = {
     coinsSombres: 0.5                     // 0 = pas de coins sombres
 };
 
-const AIDE_ORBITE = 'Clic gauche = tourner · clic droit = déplacer · molette = zoom · DOUBLE-CLIC sur le sol = poser le personnage';
-const AIDE_PERSO = 'WASD = marcher · Maj = courir · Espace = sauter (2e fois près d’un rebord = grimper) · souris = caméra · CLIC GAUCHE maintenu = boxer · CLIC DROIT ou E = ouvrir une porte · F = s’asseoir (en visant un siège) · G / Q = danser · K = test mort · O = vue orbite · Échap = libérer la souris, puis quitter';
+const AIDE_ORBITE = 'DOUBLE-CLICK on the ground to choose where your character appears  ·  left drag = rotate  ·  right drag = move  ·  wheel = zoom  ·  M = main menu';
+const AIDE_PERSO = 'WASD = walk · Shift = run · Space = jump (again near a ledge = climb) · mouse = camera · hold LEFT CLICK = punch · RIGHT CLICK = open a door · F = sit (aim at a seat) · G = dance · O = orbit view · M = main menu · Esc = release the mouse (to click in Revit)';
 
 async function demarrer() {
     const { MeshBVH, acceleratedRaycast } = await import('three-mesh-bvh');
@@ -281,6 +284,10 @@ async function demarrer() {
         hud.textContent = 'Chargement du personnage…';
         const gltf = await new GLTFLoader().loadAsync(FICHIER_PERSO + '?v=' + version);
         const modele = gltf.scene;
+        // Un autre personnage que Dave : on lui applique les animations de Dave
+        const clips = FICHIER_PERSO === PERSOS.dave
+            ? gltf.animations
+            : (await new GLTFLoader().loadAsync(PERSOS.dave + '?v=' + version)).animations;
         modele.scale.setScalar(HAUTEUR / HAUTEUR_MODELE);
         modele.traverse(o => {
             if (o.isMesh || o.isSkinnedMesh) {
@@ -290,7 +297,7 @@ async function demarrer() {
             }
         });
         // Pas de déplacement « dans l'animation » : c'est le jeu qui déplace le personnage
-        for (const clip of gltf.animations) {
+        for (const clip of clips) {
             for (const t of clip.tracks) {
                 if (/Hips\.position$/.test(t.name)) {
                     const v = t.values;
@@ -306,7 +313,7 @@ async function demarrer() {
         for (const g of perso.children.slice()) perso.remove(g);   // enlève les blocs
         perso.add(modele);
         mixer = new THREE.AnimationMixer(modele);
-        for (const clip of gltf.animations) actions[clip.name] = mixer.clipAction(clip);
+        for (const clip of clips) actions[clip.name] = mixer.clipAction(clip);
         console.log('Animations du personnage :', Object.keys(actions).join(', '));
     } catch (e) {
         console.warn('Personnage GLB indisponible, on garde les blocs :', e);
@@ -348,8 +355,8 @@ async function demarrer() {
 
     const s = data.stats;
     hud.textContent = `${s.elements} éléments · ${s.triangles} triangles · ${portes.length} portes` +
-        (s.tronque ? ' · MODÈLE TRONQUÉ (utilise une boîte de section)' : '');
-    aide.textContent = AIDE_ORBITE;
+        (s.tronque ? ' · MODÈLE TRONQUÉ (trop lourd : décoche un lien ou coupe avec une boîte de section)' : '');
+    aide.textContent = AIDE_ORBITE; aide.classList.add('grande');
 
     // ── Passer d'un mode à l'autre ──
     function poser(point) {
@@ -369,7 +376,7 @@ async function demarrer() {
         controles.enabled = false;
         const p = renderer.domElement.requestPointerLock();
         if (p && p.catch) p.catch(() => {});
-        aide.textContent = AIDE_PERSO;
+        aide.textContent = AIDE_PERSO; aide.classList.remove('grande');
     }
 
     function passerEnOrbite() {
@@ -380,7 +387,7 @@ async function demarrer() {
         controles.target.set(pos.x, pos.y + 1, pos.z);
         controles.update();
         document.exitPointerLock();
-        aide.textContent = AIDE_ORBITE;
+        aide.textContent = AIDE_ORBITE; aide.classList.add('grande');
     }
 
     // ── S'asseoir : on vise un siège Revit, touche F ──
@@ -644,14 +651,10 @@ async function demarrer() {
 
     // ── Entrées ──
     addEventListener('keydown', e => {
-        if (e.code === 'Escape') {
-            if (!document.pointerLockElement) window.chrome.webview.postMessage('fermer');
-            return;
-        }
+        if (e.code === 'Escape') return;   // Échap : le navigateur libère la souris tout seul
+        if (e.code === 'KeyM') { if (!e.repeat) { document.exitPointerLock(); touches.clear(); window.chrome.webview.postMessage('menu'); } return; }   // M : retour au menu principal
         if (e.code === 'KeyO') { passerEnOrbite(); return; }
-        if (e.code === 'KeyE') { if (!e.repeat) agir(); return; }
         if (e.code === 'KeyG') { if (!e.repeat && !mort && !pompes && !assis) danse = (danse === 'Hip_Hop_Dance_3') ? false : 'Hip_Hop_Dance_3'; return; }
-        if (e.code === 'KeyQ') { if (!e.repeat && !mort && !pompes && !assis) danse = (danse === 'Boxing_Practice') ? false : 'Boxing_Practice'; return; }
         if (e.code === 'KeyF') { if (!e.repeat) toucheSiege(); return; }
         if (e.code === 'KeyK') { if (!e.repeat) basculerMort(); return; }
         if (e.code === 'Space' && !e.repeat) tenterGrimper();
@@ -1022,6 +1025,7 @@ async function demarrer() {
     const hudCss = document.createElement('style');
     hudCss.textContent = `
       #hud { left:50%!important; top:6px!important; transform:translateX(-50%); font-size:11px!important; opacity:.55; }
+      #aide.grande { left:50%!important; right:auto!important; transform:translateX(-50%); bottom:26px!important; max-width:90vw; width:max-content; text-align:center; font-size:15px!important; opacity:1; padding:8px 18px; background:rgba(26,15,8,.72); border:2px solid #ffb25e88; border-radius:6px; }
       #aide { left:auto!important; right:12px!important; bottom:10px!important; max-width:300px; text-align:right; font-size:11px!important; opacity:.75; line-height:1.35; }
       .hud-b { position:fixed; pointer-events:none; font-family:'Arial Black',Impact,'Segoe UI',sans-serif; user-select:none; transition:opacity .25s; }
       #hud-logo { left:22px; top:14px; line-height:.86; transform:skewX(-8deg); }
