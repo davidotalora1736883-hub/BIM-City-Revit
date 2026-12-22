@@ -84,16 +84,35 @@ public class ExporteurScene
         public XYZ Origine = XYZ.Zero, Main = XYZ.BasisX, Face = XYZ.BasisY;
     }
 
+    // Un siège (chaise, sofa, banc...) : on garde ses points pour trouver sa taille et son devant
+    private class SiegeExport
+    {
+        public XYZ Origine = XYZ.Zero, Av = XYZ.BasisY;      // Av = axe « avant » de la famille (le vrai devant est trouvé par la forme)
+        public string Nom = "";
+        public readonly List<(double f, double l, double z)> Pts = new();
+        public void Ajouter(XYZ v)
+        {
+            double dx = v.X - Origine.X, dy = v.Y - Origine.Y;
+            Pts.Add((dx * Av.X + dy * Av.Y, dx * -Av.Y + dy * Av.X, v.Z));
+        }
+    }
+
     private readonly Document _doc;
     private readonly List<float> _pOpaque = new(), _cOpaque = new();
     private readonly List<float> _pVerre = new(), _cVerre = new();
     private readonly List<PorteExport> _portes = new();
     private readonly List<string> _log = new();
+    private readonly SortedSet<string> _logPanneaux = new();   // panneaux de murs-rideaux rencontrés (pour comprendre les portes)
+    private readonly SortedSet<string> _logLuminaires = new(); // sous-catégories des luminaires (pour retirer les cônes de lumière)
     private PorteExport? _porte;
+    private SiegeExport? _siege;
+    private readonly List<string> _jsonSieges = new();
+    private readonly SortedSet<string> _logMobilier = new();
     private int _total;
     private int _nbElements;
     private bool _tronque;
     private bool _elementAContribue;
+    private bool _elementEstLuminaire;
 
     public ExporteurScene(Document doc) => _doc = doc;
 
@@ -113,21 +132,53 @@ public class ExporteurScene
             if (geo == null) continue;
 
             // Les portes : on prépare leur charnière
+            // (portes classiques + panneaux de porte dans les murs-rideaux)
             _porte = null;
-            if (el.Category.BuiltInCategory == BuiltInCategory.OST_Doors
-                && el is FamilyInstance fi && fi.Location is LocationPoint lp)
+            BuiltInCategory cat = el.Category.BuiltInCategory;
+            if (el is FamilyInstance panneau && cat == BuiltInCategory.OST_CurtainWallPanels)
+                _logPanneaux.Add($"{panneau.Symbol?.Family?.Name} | {panneau.Symbol?.Name}");
+
+            bool porteMurRideau = el is FamilyInstance pm && cat == BuiltInCategory.OST_CurtainWallPanels && NomIndiquePorte(pm);
+            if ((cat == BuiltInCategory.OST_Doors || porteMurRideau) && el is FamilyInstance fi)
             {
-                XYZ main = fi.HandOrientation;
-                XYZ face = fi.FacingOrientation;
-                if (main != null && face != null && main.GetLength() > 0.5)
-                    _porte = new PorteExport { Origine = lp.Point, Main = main, Face = face };
+                Transform? tr = fi.GetTransform();
+                XYZ? origine = (fi.Location as LocationPoint)?.Point ?? tr?.Origin;
+                XYZ? main = fi.HandOrientation;
+                XYZ? face = fi.FacingOrientation;
+                if ((main == null || main.GetLength() < 0.5) && tr != null) main = tr.BasisX;      // panneaux : on prend l'axe de la famille
+                if ((face == null || face.GetLength() < 0.5) && tr != null) face = tr.BasisY;
+                if (origine != null && main != null && face != null && main.GetLength() > 0.5)
+                    _porte = new PorteExport { Origine = origine, Main = main, Face = face };
             }
 
-            if (_porte != null) _log.Add($"--- Porte {el.Name} (id {el.Id}) ---");
+            if (_porte != null) _log.Add($"--- {(porteMurRideau ? "Porte de mur-rideau" : "Porte")} {el.Name} (id {el.Id}) ---");
+
+            // Les sièges : chaises, sofas, bancs... (mobilier dont le nom l'indique)
+            _siege = null;
+            if ((cat == BuiltInCategory.OST_Furniture || cat == BuiltInCategory.OST_FurnitureSystems) && el is FamilyInstance fs)
+            {
+                string nomMeuble = (fs.Symbol?.Family?.Name ?? "") + " | " + (fs.Symbol?.Name ?? "");
+                bool estSiege = NomIndiqueSiege(nomMeuble);
+                _logMobilier.Add((estSiege ? "[SIEGE] " : "        ") + nomMeuble);
+                if (estSiege)
+                {
+                    Transform? ts = fs.GetTransform();
+                    XYZ? o = (fs.Location as LocationPoint)?.Point ?? ts?.Origin;
+                    XYZ? av = fs.FacingOrientation;
+                    if ((av == null || av.GetLength() < 0.5) && ts != null) av = ts.BasisY;
+                    if (o != null && av != null)
+                    {
+                        av = new XYZ(av.X, av.Y, 0);
+                        if (av.GetLength() > 0.1) _siege = new SiegeExport { Origine = o, Av = av.Normalize(), Nom = nomMeuble };
+                    }
+                }
+            }
 
             _elementAContribue = false;
+            _elementEstLuminaire = cat == BuiltInCategory.OST_LightingFixtures;
             Parcourir(geo);
             if (_elementAContribue) _nbElements++;
+            if (_siege != null) { FinaliserSiege(_siege); _siege = null; }
 
             if (_porte != null && _porte.P.Count > 0 && _porte.TMin < _porte.TMax)
                 _portes.Add(_porte);
@@ -138,6 +189,9 @@ public class ExporteurScene
         string dossierLog = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "DaveTools");
         Directory.CreateDirectory(dossierLog);
         File.WriteAllLines(Path.Combine(dossierLog, "portes_log.txt"), _log);
+        File.WriteAllLines(Path.Combine(dossierLog, "panneaux_murs_rideaux_log.txt"), _logPanneaux);
+        File.WriteAllLines(Path.Combine(dossierLog, "luminaires_log.txt"), _logLuminaires);
+        File.WriteAllLines(Path.Combine(dossierLog, "mobilier_log.txt"), _logMobilier);
 
         return new ResultatExport(ConstruireJson(), _nbElements, _total, _tronque);
     }
@@ -153,6 +207,8 @@ public class ExporteurScene
                 Parcourir(instance.GetInstanceGeometry());
             else if (obj is Solid solide && solide.Faces.Size > 0)
                 AjouterSolide(solide);
+            else if (obj is Mesh maillage && maillage.NumTriangles > 0)
+                AjouterMaillageSeul(maillage);          // ex. la topographie arrive en maillage, pas en solide
         }
     }
 
@@ -195,14 +251,27 @@ public class ExporteurScene
         bool mince = bb != null && (fMax - fMin) <= 0.30 && (hMax - hMin) >= 1.5 && (zMax - zMin) >= 5.0;
         bool sansNom = n.Length == 0;                       // pièce sans sous-catégorie (moulures de vitres)
         bool fin = bb != null && (fMax - fMin) <= 0.30;     // moins de ~9 cm d'épaisseur
-        bool decision = cadre ? false : (feuille ? true : (sansNom ? fin : mince));
+        // Poignée / charnière rangée dans « Frame/Mullion » : une petite pièce (≤ ~0,6 m de haut, ≤ ~0,5 m de large) bouge avec la porte
+        bool petiteQuincaillerie = bb != null && (zMax - zMin) <= 2.0 && (hMax - hMin) <= 1.7;
+        bool decision = cadre ? petiteQuincaillerie : (feuille ? true : (sansNom ? fin : mince));
 
         _log.Add($"  [{nom}] larg={(hMax - hMin) * 0.3048:0.00}m ép={(fMax - fMin) * 0.3048:0.00}m haut={(zMax - zMin) * 0.3048:0.00}m -> {(decision ? "FEUILLE" : "fixe")}");
         return decision;
     }
 
+    // Les luminaires contiennent un cône jaune (« Source lumineuse ») : ce n'est pas un objet réel, on l'ignore
+    private bool EstSourceLumineuse(Solid solide)
+    {
+        string nom = (_doc.GetElement(solide.GraphicsStyleId) as GraphicsStyle)?.GraphicsStyleCategory?.Name ?? "";
+        string n = nom.ToLowerInvariant();
+        if (_elementEstLuminaire) _logLuminaires.Add(nom.Length == 0 ? "(sans sous-catégorie)" : nom);
+        string[] motsLumiere = { "light source", "source lumineuse", "source de lumi", "photometric", "photométr", "photometr" };
+        return motsLumiere.Any(k => n.Contains(k));
+    }
+
     private void AjouterSolide(Solid solide)
     {
+        if (EstSourceLumineuse(solide)) return;
         PorteExport? porte = (_porte != null && EstFeuille(solide, _porte)) ? _porte : null;
 
         foreach (Face face in solide.Faces)
@@ -212,41 +281,111 @@ public class ExporteurScene
             Mesh? maillage = face.Triangulate();
             if (maillage == null) continue;
 
-            (float r, float g, float b, bool verre) = CouleurFace(face);
-            List<float> p = porte != null ? porte.P : (verre ? _pVerre : _pOpaque);
-            List<float> c = porte != null ? porte.C : (verre ? _cVerre : _cOpaque);
-
-            for (int i = 0; i < maillage.NumTriangles; i++)
-            {
-                MeshTriangle tri = maillage.get_Triangle(i);
-                for (int k = 0; k < 3; k++)
-                {
-                    XYZ v = tri.get_Vertex(k);
-                    // Revit (x, y, z) Z vers le haut -> Three.js (x, z, -y) Y vers le haut, en mètres
-                    p.Add((float)(v.X * PiedsEnMetres));
-                    p.Add((float)(v.Z * PiedsEnMetres));
-                    p.Add((float)(-v.Y * PiedsEnMetres));
-
-                    if (porte != null)
-                    {
-                        double t = (v.X - porte.Origine.X) * porte.Main.X + (v.Y - porte.Origine.Y) * porte.Main.Y;
-                        if (t < porte.TMin) porte.TMin = t;
-                        if (t > porte.TMax) porte.TMax = t;
-                    }
-                }
-                c.Add(r); c.Add(g); c.Add(b);
-                _total++;
-                _elementAContribue = true;
-            }
+            (float r, float g, float b, bool verre) = CouleurMateriau(face.MaterialElementId);
+            AjouterTriangles(maillage, r, g, b, verre, porte);
         }
     }
 
-    private (float r, float g, float b, bool verre) CouleurFace(Face face)
+    // Maillage sans solide (topographie...)
+    private void AjouterMaillageSeul(Mesh maillage)
+    {
+        if (_total >= MaxTriangles) { _tronque = true; return; }
+        (float r, float g, float b, bool verre) = CouleurMateriau(maillage.MaterialElementId);
+        AjouterTriangles(maillage, r, g, b, verre, null);
+    }
+
+    private void AjouterTriangles(Mesh maillage, float r, float g, float b, bool verre, PorteExport? porte)
+    {
+        List<float> p = porte != null ? porte.P : (verre ? _pVerre : _pOpaque);
+        List<float> c = porte != null ? porte.C : (verre ? _cVerre : _cOpaque);
+
+        for (int i = 0; i < maillage.NumTriangles; i++)
+        {
+            if (_total >= MaxTriangles) { _tronque = true; return; }
+            MeshTriangle tri = maillage.get_Triangle(i);
+            for (int k = 0; k < 3; k++)
+            {
+                XYZ v = tri.get_Vertex(k);
+                // Revit (x, y, z) Z vers le haut -> Three.js (x, z, -y) Y vers le haut, en mètres
+                p.Add((float)(v.X * PiedsEnMetres));
+                p.Add((float)(v.Z * PiedsEnMetres));
+                p.Add((float)(-v.Y * PiedsEnMetres));
+
+                _siege?.Ajouter(v);
+
+                if (porte != null)
+                {
+                    double t = (v.X - porte.Origine.X) * porte.Main.X + (v.Y - porte.Origine.Y) * porte.Main.Y;
+                    if (t < porte.TMin) porte.TMin = t;
+                    if (t > porte.TMax) porte.TMax = t;
+                }
+            }
+            c.Add(r); c.Add(g); c.Add(b);
+            _total++;
+            _elementAContribue = true;
+        }
+    }
+
+    // Un siège se reconnaît à son nom de famille ou de type (chaise, sofa, banc, tabouret...)
+    private static bool NomIndiqueSiege(string nomComplet)
+    {
+        string n = nomComplet.ToLowerInvariant();
+        if (n.Contains("table") || n.Contains("mesa")) return false;      // « table avec chaises » : pas un siège unique
+        string[] mots = { "chair", "chaise", "sofa", "couch", "canap", "banc", "bench", "stool", "tabouret",
+                          "seat", "siège", "siege", "fauteuil", "armchair", "loveseat", "lounge",
+                          "silla", "sillón", "sillon", "banca", "taburete" };
+        return mots.Any(k => n.Contains(k));
+    }
+
+    // Taille du siège, vrai « devant » (le dossier est à l'arrière), puis ajout au JSON
+    private void FinaliserSiege(SiegeExport s)
+    {
+        if (s.Pts.Count < 8) return;
+        double fMin = double.MaxValue, fMax = double.MinValue, lMin = double.MaxValue, lMax = double.MinValue;
+        double zMin = double.MaxValue, zMax = double.MinValue;
+        foreach (var (f, l, z) in s.Pts)
+        {
+            if (f < fMin) fMin = f; if (f > fMax) fMax = f;
+            if (l < lMin) lMin = l; if (l > lMax) lMax = l;
+            if (z < zMin) zMin = z; if (z > zMax) zMax = z;
+        }
+        double cF = (fMin + fMax) / 2, cL = (lMin + lMax) / 2;
+        double d = (fMax - fMin) * PiedsEnMetres, w = (lMax - lMin) * PiedsEnMetres, h = (zMax - zMin) * PiedsEnMetres;
+        if (h < 0.2 || w < 0.2 || d < 0.2 || h > 2.2) return;             // trop petit ou trop haut pour être un siège
+
+        // Dossier : la masse au-dessus de ~0,6 m est surtout à l'arrière -> le devant est à l'opposé
+        double somme = 0; int n = 0;
+        foreach (var (f, l, z) in s.Pts)
+            if ((z - zMin) * PiedsEnMetres > 0.6) { somme += f - cF; n++; }
+        double moyenne = n > 0 ? somme / n * PiedsEnMetres : 0;
+        int signe = moyenne > 0.03 ? -1 : (moyenne < -0.03 ? 1 : -1);     // sans dossier : on suppose que « facing » regarde vers l'arrière
+
+        XYZ lat = new XYZ(-s.Av.Y, s.Av.X, 0);
+        XYZ centre = s.Origine + s.Av * cF + lat * cL;
+        XYZ devant = s.Av * signe;
+
+        var ic = CultureInfo.InvariantCulture;
+        _jsonSieges.Add("{\"c\":[" + (centre.X * PiedsEnMetres).ToString("0.###", ic) + ","
+            + (zMin * PiedsEnMetres).ToString("0.###", ic) + ","
+            + (-centre.Y * PiedsEnMetres).ToString("0.###", ic) + "],\"f\":["
+            + devant.X.ToString("0.###", ic) + "," + (-devant.Y).ToString("0.###", ic) + "],\"w\":"
+            + w.ToString("0.###", ic) + ",\"d\":" + d.ToString("0.###", ic) + ",\"h\":" + h.ToString("0.###", ic) + "}");
+    }
+
+    // Une porte se reconnaît à son nom de famille ou de type (porte de mur-rideau)
+    private static bool NomIndiquePorte(FamilyInstance fi)
+    {
+        string nom = ((fi.Symbol?.Family?.Name ?? "") + " " + (fi.Symbol?.Name ?? "")).ToLowerInvariant();
+        string[] mots = { "door", "porte", "puerta", "entrance", "entrée", "entree" };
+        return mots.Any(k => nom.Contains(k));
+    }
+
+    private (float r, float g, float b, bool verre) CouleurMateriau(ElementId materielId)
     {
         float r = 0.75f, g = 0.75f, b = 0.75f;
         bool verre = false;
 
-        if (_doc.GetElement(face.MaterialElementId) is Material mat)
+        if (_doc.GetElement(materielId) is Material mat)
         {
             Color? col = mat.Color;
             if (col != null && col.IsValid)
@@ -284,6 +423,7 @@ public class ExporteurScene
             EcrireListe(sb, "c", d.C, "0.##");
             sb.Append('}');
         }
+        sb.Append("],\"sieges\":[").Append(string.Join(",", _jsonSieges));
         sb.Append("],\"stats\":{");
         sb.Append("\"elements\":").Append(_nbElements).Append(',');
         sb.Append("\"triangles\":").Append(_total).Append(',');

@@ -1,5 +1,5 @@
 ﻿// ═══════════════════════════════════════════════════════════════
-//  jeu.js : visite 3D à pied, ambiance synthwave
+//  jeu.js : visite 3D à pied, ambiance « Vice Revit » (coucher de soleil façon San Andreas)
 //  Modifie les RÉGLAGES ci-dessous, puis relance la commande dans
 //  Revit (pas besoin de recompiler ni de fermer Revit).
 // ═══════════════════════════════════════════════════════════════
@@ -40,20 +40,47 @@ const FICHIER_PERSO = 'modeles/Dave_Perso.glb';
 const HAUTEUR_MODELE = 1.9;     // taille du personnage dans le fichier GLB (m) : change si le fichier change
 const ANIM_MARCHE_REF = 1.8;   // vitesse (m/s) à laquelle la marche joue à vitesse normale : baisse = pas plus lents
 const ANIM_COURSE_REF = 4.2;   // idem pour la course
-const COUP_DEBUT = 0.0;        // coup de poing : début dans l'animation (s)
-const COUP_DUREE = 0.7;        // coup de poing : durée jouée (s)
-const COUP_VITESSE = 1.3;      // coup de poing : vitesse de lecture
+const COUP_VITESSE = 1.25;     // boxe (clic gauche maintenu) : vitesse de lecture (1 = normal)
 const PORTE_DEBUT = 0.4;       // geste d'ouvrir une porte : début (s)
 const PORTE_DUREE = 1.1;       // durée jouée (s)
 const PORTE_VITESSE = 1.5;
 const SAUT_DEBUT = 0.45;       // saut : on saute le début (le temps de plier les genoux)
 const SAUT_VITESSE = 1.5;
+const HAUTEUR_GRIMPE_MAX = 2.1;  // hauteur max (m) d'un rebord qu'on peut grimper, mesurée depuis le sol d'où on a sauté
+const PORTEE_GRIMPE = 1.0;       // distance max (m) devant lui pour trouver le mur
+const DUREE_GRIMPE = 1.0;        // durée du grimpé (s) quand il n'y a pas d'animation dédiée
+const ANIM_GRIMPE = '';          // nom exact de l'animation de grimpé dans le GLB ('' = on cherche climb / hang / vault / mantle)
+const PORTEE_SIEGE = 2.4;        // distance max (m) pour s'asseoir sur le siège visé
+const TEMPS_ASSIS_SOMMEIL = 15;
+const HANCHES_AU_DESSUS_SIEGE = 0.10;  // hauteur (m) du bassin au-dessus de l’assise : monte-le si la chaise « traverse » le personnage
+const SIEGE_HAUTEUR_MIN = 0.40;        // un pouf très bas est traité comme une assise à 40 cm  // secondes assis avant de s'endormir
 const TEMPS_ENNUI = 12;        // secondes immobile avant les pompes
+const NB_POMPES = 5;           // nombre de pompes
+const POMPES_HAUT = 1.85;      // dans l'animation « idle_to_push_up » : bras tendus (s)
+const POMPES_BAS = 2.5;        // idem : poitrine près du sol (s)
+const POMPES_VITESSE = 1.4;   // vitesse d'une pompe (1 = normal)
+const POMPES_VITESSE_DESCENTE = 1.0;   // vitesse pour se mettre au sol
+const POMPES_VITESSE_MONTEE = 1.5;     // vitesse pour se relever
 const TEMPS_COURSE_ESSOUFFLE = 4;  // course continue (s) avant de reprendre son souffle à l'arrêt
 const DUREE_RELEVER = 1.8;     // durée de « Arise » (se relever)
 
+// ── AMBIANCE (coucher de soleil façon San Andreas) : change les couleurs ici ──
+const AMBIANCE = {
+    directionSoleil: [0.8, 0.2, 0.55],    // d'où vient le soleil (x, hauteur, z) : hauteur petite = soleil bas
+    couleurSoleil: 0xffb25e,              // lumière du soleil (orange doré)
+    intensiteSoleil: 1.7,
+    lumiereCiel: 0xffdcae,                // lumière venant du ciel (beige chaud)
+    lumiereSol: 0x8a6240,                 // reflets venant du sol (brun chaud)
+    intensiteAmbiante: 1.05,
+    brume: 0xe2a468,                      // couleur de la brume au loin (poussière orangée)
+    brumeDebut: 50,                       // distance où la brume commence (m)
+    brumeFin: 520,                        // distance où tout est dans la brume (m)
+    filtreImage: 'sepia(0.32) saturate(0.88) contrast(1.06) brightness(1.03)',   // « filtre » de couleur global ('' = aucun)
+    coinsSombres: 0.5                     // 0 = pas de coins sombres
+};
+
 const AIDE_ORBITE = 'Clic gauche = tourner · clic droit = déplacer · molette = zoom · DOUBLE-CLIC sur le sol = poser le personnage';
-const AIDE_PERSO = 'WASD = marcher · Maj = courir · Espace = sauter · souris = caméra · CLIC DROIT ou E = frapper / ouvrir une porte · G = danser · K = test mort · O = vue orbite · Échap = libérer la souris, puis quitter';
+const AIDE_PERSO = 'WASD = marcher · Maj = courir · Espace = sauter (2e fois près d’un rebord = grimper) · souris = caméra · CLIC GAUCHE maintenu = boxer · CLIC DROIT ou E = ouvrir une porte · F = s’asseoir (en visant un siège) · G / Q = danser · K = test mort · O = vue orbite · Échap = libérer la souris, puis quitter';
 
 async function demarrer() {
     const { MeshBVH, acceleratedRaycast } = await import('three-mesh-bvh');
@@ -61,7 +88,8 @@ async function demarrer() {
 
     // ── Scène, caméra, rendu ──
     const scene = new THREE.Scene();
-    scene.background = new THREE.Color(0x2a0f4d);
+    scene.background = new THREE.Color(AMBIANCE.brume);
+    scene.fog = new THREE.Fog(AMBIANCE.brume, AMBIANCE.brumeDebut, AMBIANCE.brumeFin);   // brume chaude au loin
     const camera = new THREE.PerspectiveCamera(70, innerWidth / innerHeight, 0.05, 5000);
     const renderer = new THREE.WebGLRenderer({ antialias: true });
     renderer.setSize(innerWidth, innerHeight);
@@ -74,23 +102,51 @@ async function demarrer() {
         'border-radius:50%;background:#fff;box-shadow:0 0 8px #00e5ff;pointer-events:none;display:none';
     document.body.appendChild(viseur);
 
-    scene.add(new THREE.HemisphereLight(0xffa6e8, 0x1b0b3a, 1.0));
-    const soleil = new THREE.DirectionalLight(0xff77cc, 1.2);
-    soleil.position.set(50, 100, 30);
+    // Lumière de fin de journée : ciel chaud en haut, reflets violets au sol, soleil bas orangé
+    const dirSoleil = new THREE.Vector3(...AMBIANCE.directionSoleil).normalize();
+    scene.add(new THREE.HemisphereLight(AMBIANCE.lumiereCiel, AMBIANCE.lumiereSol, AMBIANCE.intensiteAmbiante));
+    const soleil = new THREE.DirectionalLight(AMBIANCE.couleurSoleil, AMBIANCE.intensiteSoleil);
+    soleil.position.copy(dirSoleil).multiplyScalar(100);
     scene.add(soleil);
 
-    // Ciel dégradé (rose à l'horizon, violet en haut)
+    // Look « vieille console » : image un peu délavée et chaude + coins sombres
+    renderer.domElement.style.filter = AMBIANCE.filtreImage;
+    const filtre = document.createElement('div');
+    filtre.style.cssText = 'position:fixed;inset:0;pointer-events:none;z-index:0;' +
+        'background:radial-gradient(ellipse at center, rgba(0,0,0,0) 50%, rgba(60,30,10,' + AMBIANCE.coinsSombres + ') 100%)';
+    document.body.insertBefore(filtre, document.body.firstChild);
+
+    // Ciel de coucher de soleil : orange doré à l'horizon, rose saumon, puis violet et bleu nuit en haut
     const ciel = new THREE.Mesh(
-        new THREE.SphereGeometry(1000, 32, 16),
+        new THREE.SphereGeometry(1000, 48, 24),
         new THREE.ShaderMaterial({
-            side: THREE.BackSide, depthWrite: false,
+            side: THREE.BackSide, depthWrite: false, fog: false,
+            uniforms: { sol: { value: dirSoleil } },
             vertexShader: `varying vec3 vPos;
                 void main() { vPos = position; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
-            fragmentShader: `varying vec3 vPos;
+            fragmentShader: `varying vec3 vPos; uniform vec3 sol;
                 void main() {
-                    float h = normalize(vPos).y;
-                    vec3 bas = vec3(1.0, 0.45, 0.7), mid = vec3(0.55, 0.2, 0.75), haut = vec3(0.1, 0.05, 0.35);
-                    vec3 c = h < 0.0 ? bas : (h < 0.35 ? mix(bas, mid, h / 0.35) : mix(mid, haut, min((h - 0.35) / 0.65, 1.0)));
+                    vec3 d = normalize(vPos);
+                    float h = d.y;
+                    vec3 horizon = vec3(1.00, 0.78, 0.42);   // or jaune, tout en bas
+                    vec3 bas     = vec3(1.00, 0.58, 0.28);   // orange
+                    vec3 milieu  = vec3(0.88, 0.66, 0.52);   // beige rosé poussiéreux
+                    vec3 haut    = vec3(0.45, 0.62, 0.72);   // bleu-vert pâle
+                    vec3 zenith  = vec3(0.28, 0.46, 0.64);   // bleu profond (tout en haut)
+                    vec3 c;
+                    if (h < 0.0) {
+                        c = mix(horizon, vec3(0.55, 0.38, 0.25), min(-h * 4.0, 1.0));
+                    } else {
+                        c = mix(horizon, bas, smoothstep(0.0, 0.10, h));
+                        c = mix(c, milieu, smoothstep(0.08, 0.30, h));
+                        c = mix(c, haut, smoothstep(0.25, 0.60, h));
+                        c = mix(c, zenith, smoothstep(0.55, 1.0, h));
+                    }
+                    float s = max(dot(d, normalize(sol)), 0.0);
+                    c += vec3(1.0, 0.72, 0.32) * pow(s, 4.0) * 0.45;       // grand halo chaud autour du soleil
+                    c += vec3(1.0, 0.85, 0.50) * pow(s, 40.0) * 0.55;      // éclat éblouissant
+                    c += vec3(1.0, 0.95, 0.75) * pow(s, 900.0) * 2.5;      // le disque du soleil
+                    c += vec3(1.0, 0.62, 0.28) * exp(-abs(h) * 12.0) * 0.20;   // brume lumineuse sur l'horizon
                     gl_FragColor = vec4(c, 1.0);
                 }`
         }));
@@ -139,6 +195,19 @@ async function demarrer() {
     const collisionneur = new THREE.Mesh(geoCollision, new THREE.MeshBasicMaterial({ side: THREE.DoubleSide }));
 
     // ── Les portes : chaque panneau pivote autour de sa charnière ──
+    // ── Sièges (chaises, sofas, bancs...) exportés depuis Revit ──
+    const sieges = [];
+    for (const d of (data.sieges ?? [])) {
+        const f = new THREE.Vector3(d.f[0], 0, d.f[1]).normalize();
+        const l = new THREE.Vector3(-f.z, 0, f.x);
+        const c = new THREE.Vector3(d.c[0], d.c[1], d.c[2]);
+        const mat = new THREE.Matrix4().makeBasis(l, new THREE.Vector3(0, 1, 0), f);
+        mat.setPosition(c.x, c.y + d.h / 2, c.z);
+        const inv = mat.clone().invert();
+        const demi = new THREE.Vector3(d.w / 2 + 0.08, d.h / 2 + 0.05, d.d / 2 + 0.08);
+        sieges.push({ c, f, l, w: d.w, d: d.d, h: d.h, mat, inv, boite: new THREE.Box3(demi.clone().negate(), demi) });
+    }
+
     const portes = [];
     for (const d of (data.portes ?? [])) {
         if (!d.p.length) continue;
@@ -260,6 +329,12 @@ async function demarrer() {
     let tempsImmobile = 0, tempsCourse = 0;
     let courant = '', courantAction = null;     // animation en cours
     let uneFois = null;                         // geste ponctuel (coup, porte...) : { reste }
+    let assis = null;                           // assis sur un siège : { s, S, phase, t, ... }
+    let grimpe = null;                          // grimpé en cours : { t, dur, pts, ... }
+    let ySol = 0;                               // hauteur du dernier sol touché
+    let boxe = false;                           // clic gauche maintenu : boxe en boucle
+    let coupRestant = 0;                        // combo de coups en cours : le personnage ne bouge pas
+    let pompes = null;                          // pompes en cours : { phase, t, rep, sens }
     let mode = 'orbite';
     let dernierPointSur = new THREE.Vector3();
     const touches = new Set();
@@ -306,13 +381,232 @@ async function demarrer() {
         aide.textContent = AIDE_ORBITE;
     }
 
-    // ── Action : coup de bras + ouvrir/fermer la porte visée ──
+    // ── S'asseoir : on vise un siège Revit, touche F ──
+    const invite = document.createElement('div');
+    invite.style.cssText = 'position:fixed;left:50%;top:57%;transform:translateX(-50%);color:#fff;font-size:15px;' +
+        'font-weight:600;text-shadow:0 1px 4px #3a0f2a,0 0 8px #ff9a3c;pointer-events:none;display:none';
+    document.body.appendChild(invite);
+    const _rayLocal = new THREE.Ray(), _pt = new THREE.Vector3();
+
+    // Le siège visé par le viseur (au centre de l'écran), à portée et pas caché par un mur
+    function siegeVise() {
+        if (!sieges.length) return null;
+        rayonSouris.setFromCamera(new THREE.Vector2(0, 0), camera);
+        const ray = rayonSouris.ray;
+        let meilleur = null, dMin = DISTANCE_CAMERA + PORTEE + 2;
+        for (const s of sieges) {
+            _rayLocal.origin.copy(ray.origin).applyMatrix4(s.inv);
+            _rayLocal.direction.copy(ray.direction).transformDirection(s.inv);
+            if (!_rayLocal.intersectBox(s.boite, _pt)) continue;
+            const mondial = _pt.clone().applyMatrix4(s.mat);
+            const dist = mondial.distanceTo(ray.origin);
+            if (dist < dMin && Math.hypot(mondial.x - pos.x, mondial.z - pos.z) <= PORTEE_SIEGE) {
+                dMin = dist; meilleur = { s, point: mondial, dist };
+            }
+        }
+        if (!meilleur) return null;
+        const mur = lancer(ray.origin, ray.direction, meilleur.dist - 0.1);   // un mur cache le siège
+        return mur.length ? null : meilleur;
+    }
+
+    function toucheSiege() {
+        if (mode !== 'perso') return;
+        if (assis) { if (assis.phase !== 'leve') leverSiege(); return; }
+        if (mort || relever > 0 || pompes || grimpe || boxe) return;
+        const v = siegeVise();
+        if (v) sasseoir(v.s, v.point);
+    }
+
+    function positionAssise(a, b) {          // b = 0 (assis) .. 1 (endormi) : le bassin est un peu décalé entre les deux animations
+        const esc = HAUTEUR / HAUTEUR_MODELE;
+        const dec = (x0, x1) => (x0 + (x1 - x0) * b) * esc;
+        return new THREE.Vector3(
+            a.S.x + a.f.x * dec(0.45, 0.33),
+            a.haut - (dec(0.58, 0.56) - HANCHES_AU_DESSUS_SIEGE),
+            a.S.z + a.f.z * dec(0.45, 0.33));
+    }
+
+    function sasseoir(s, pointVise) {
+        // Place sur le siège : au point visé le long d'un sofa/banc, au centre pour une chaise
+        const demi = s.w / 2 - 0.3;
+        let sl = 0;
+        if (demi > 0.05) sl = THREE.MathUtils.clamp((pointVise.x - s.c.x) * s.l.x + (pointVise.z - s.c.z) * s.l.z, -demi, demi);
+        const S = new THREE.Vector3(s.c.x + s.l.x * sl, 0, s.c.z + s.l.z * sl);
+
+        // Hauteur de l'assise : un rayon vers le bas à travers le siège (sinon 45 cm)
+        let haut = s.c.y + 0.45;
+        const h = lancer(_v1.set(S.x + s.f.x * 0.05, s.c.y + s.h + 0.2, S.z + s.f.z * 0.05), BAS, s.h + 0.4);
+        if (h.length && h[0].point.y > s.c.y + 0.25 && h[0].point.y < s.c.y + 0.95) haut = h[0].point.y;
+        haut = Math.max(haut, s.c.y + SIEGE_HAUTEUR_MIN);
+
+        const cap2 = Math.atan2(s.f.x, s.f.z);
+        const a = { s, S, f: s.f.clone(), cap: cap2, haut, phase: 'monte', t: 0, assisDepuis: 0, dort: 0,
+                    depart: pos.clone(), solY: pos.y };
+        a.arrivee = positionAssise(a, 0);
+        assis = a;
+        cap = cap2;
+        vel.set(0, 0, 0); vitesseH = 0;
+        uneFois = null; coupRestant = 0; danse = false; tempsImmobile = 0; tempsCourse = 0;
+        jouer('Chair_Sit_Idle_M', { fondu: 0.35 });
+    }
+
+    function leverSiege() {
+        const a = assis;
+        // Où se relever : devant, puis sur les côtés, puis derrière (premier endroit libre au sol)
+        const s = a.s;
+        const essais = [
+            [a.f.x, a.f.z, 0.85], [s.l.x, s.l.z, s.w / 2 + 0.45], [-s.l.x, -s.l.z, s.w / 2 + 0.45], [-a.f.x, -a.f.z, 0.85]
+        ];
+        let choix = null;
+        for (const [dx, dz, dist] of essais) {
+            const x = a.S.x + dx * dist, z = a.S.z + dz * dist;
+            const sol = lancer(_v1.set(x, a.haut + 0.3, z), BAS, 2.2);
+            if (!sol.length) continue;
+            const y = sol[0].point.y;
+            if (Math.abs(y - s.c.y) > 0.35) continue;                              // pas le même niveau
+            const mur = lancer(_v2.set(a.S.x, y + 0.5, a.S.z), new THREE.Vector3(dx, 0, dz), dist + RAYON);
+            if (mur.length) continue;                                              // un meuble ou un mur bloque
+            choix = new THREE.Vector3(x, y + 0.02, z);
+            break;
+        }
+        if (!choix) choix = new THREE.Vector3(a.S.x + a.f.x * 0.85, a.solY, a.S.z + a.f.z * 0.85);
+        a.depart = pos.clone();
+        a.arrivee = choix;
+        a.phase = 'leve';
+        a.t = 0;
+        jouer('Idle', { fondu: 0.35 });
+    }
+
+    function majAssis(dt) {
+        const a = assis;
+        a.t += dt;
+        const lisse = x => x * x * (3 - 2 * x);
+        if (a.phase === 'monte') {
+            const p = Math.min(1, a.t / 0.6);
+            pos.lerpVectors(a.depart, a.arrivee, lisse(p));
+            if (p >= 1) { a.phase = 'assis'; a.t = 0; }
+        } else if (a.phase === 'assis' || a.phase === 'dort') {
+            a.assisDepuis += dt;
+            if (a.phase === 'assis' && a.assisDepuis > TEMPS_ASSIS_SOMMEIL && actions['Dozing_Elderly']) {
+                a.phase = 'dort';
+                jouer('Dozing_Elderly', { fondu: 0.9 });
+            }
+            if (a.phase === 'dort') a.dort = Math.min(1, a.dort + dt / 0.9);
+            pos.copy(positionAssise(a, a.dort));
+        } else if (a.phase === 'leve') {
+            const p = Math.min(1, a.t / 0.55);
+            pos.lerpVectors(a.depart, a.arrivee, lisse(p));
+            if (p >= 1) {
+                pos.copy(a.arrivee);
+                assis = null;
+                vel.set(0, 0, 0); vitesseH = 0;
+                surLeSol = true; etatSaut = false; tempsAir = 0; tempsSol = 0.2; tempsImmobile = 0;
+                dernierPointSur.copy(pos);
+            }
+        }
+        vel.set(0, 0, 0);
+    }
+
+    function majInvite() {
+        let texte = '';
+        if (mode === 'perso' && !mort && relever <= 0) {
+            if (assis) texte = assis.phase === 'leve' ? '' : 'F — se lever';
+            else if (!pompes && !grimpe && !boxe && siegeVise()) texte = 'F — s’asseoir';
+        }
+        if (texte) { invite.textContent = texte; invite.style.display = 'block'; }
+        else invite.style.display = 'none';
+    }
+
+    // ── Grimper un rebord : Espace une 2e fois en l'air, près d'un mur ou d'une clôture ──
+    const _v1 = new THREE.Vector3(), _v2 = new THREE.Vector3();
+    const HAUT = new THREE.Vector3(0, 1, 0), BAS = new THREE.Vector3(0, -1, 0);
+    function lancer(origine, direction, portee) {
+        rayonSouris.set(origine, direction);
+        rayonSouris.near = 0;
+        rayonSouris.far = portee;
+        return rayonSouris.intersectObject(collisionneur);
+    }
+
+    function nomAnimGrimpe() {
+        if (ANIM_GRIMPE && actions[ANIM_GRIMPE]) return ANIM_GRIMPE;
+        return Object.keys(actions).find(n => /climb|hang|vault|mantle|ledge/i.test(n)) || '';
+    }
+
+    function tenterGrimper() {
+        if (mode !== 'perso' || mort || relever > 0 || pompes || grimpe || boxe || assis) return;
+        if (surLeSol && !etatSaut) return;                     // au sol : c'est un simple saut
+        const f = new THREE.Vector3(Math.sin(cap), 0, Math.cos(cap));
+
+        // 1. Un mur devant lui ? (rayons horizontaux à plusieurs hauteurs)
+        let dw = Infinity;
+        for (const hh of [0.5, 0.9, 1.3, 1.7]) {
+            const h = lancer(_v1.set(pos.x, pos.y + hh, pos.z), f, PORTEE_GRIMPE);
+            if (h.length && Math.abs(h[0].face.normal.y) < 0.5) dw = Math.min(dw, h[0].distance);
+        }
+        if (!isFinite(dw)) return;
+
+        // 2. Le dessus du rebord, avec de la place pour se tenir debout
+        for (const avance of [0.5, 0.35, 0.25]) {
+            const d = dw + avance;
+            const ox = pos.x + f.x * d, oz = pos.z + f.z * d;
+            const hs = lancer(_v1.set(ox, pos.y + 2.4, oz), BAS, 3.2);
+            if (!hs.length || Math.abs(hs[0].face.normal.y) < 0.7) continue;
+            const top = hs[0].point.y;
+            if (top - pos.y < 0.15 || top - pos.y > 2.2) continue;      // trop bas ou hors de portée des mains
+            if (top - ySol > HAUTEUR_GRIMPE_MAX) continue;              // trop haut pour grimper
+            if (lancer(_v1.set(ox, top + 0.05, oz), HAUT, HAUTEUR - 0.1).length) continue;   // plafond au-dessus
+
+            // 3. C'est bon : trajet en 3 temps (se coller au mur, monter, passer par-dessus)
+            const xm = pos.x + f.x * (dw - RAYON - 0.03), zm = pos.z + f.z * (dw - RAYON - 0.03);
+            const yBas = Math.max(pos.y, top - 1.1);
+            const pts = [
+                pos.clone(),
+                new THREE.Vector3(xm, yBas, zm),
+                new THREE.Vector3(xm, top + 0.02, zm),
+                new THREE.Vector3(ox, top + 0.02, oz)
+            ];
+            const nom = nomAnimGrimpe();
+            let dur = DUREE_GRIMPE;
+            if (nom) {
+                dur = Math.min(3, Math.max(0.8, actions[nom].getClip().duration));
+                jouer(nom, { boucle: false, fondu: 0.1 });
+                courant = nom + '#';
+            } else if (actions['Regular_Jump']) {
+                jouer('Regular_Jump', { boucle: false, fondu: 0.1, vitesse: 1.2, debut: SAUT_DEBUT });
+                courant = 'Regular_Jump#';
+            }
+            grimpe = { t: 0, dur, pts };
+            cap = Math.atan2(f.x, f.z);
+            vel.set(0, 0, 0); vitesseH = 0;
+            etatSaut = true; uneFois = null; coupRestant = 0; danse = false; tempsImmobile = 0;
+            return;
+        }
+    }
+
+    function majGrimpe(dt) {
+        const g = grimpe;
+        g.t += dt;
+        const p = Math.min(1, g.t / g.dur);
+        const lisse = x => x * x * (3 - 2 * x);
+        const [a, b, c, e] = g.pts;
+        if (p < 0.2)       pos.lerpVectors(a, b, lisse(p / 0.2));
+        else if (p < 0.65) pos.lerpVectors(b, c, lisse((p - 0.2) / 0.45));
+        else               pos.lerpVectors(c, e, lisse((p - 0.65) / 0.35));
+        vel.set(0, 0, 0);
+        if (p >= 1) {
+            pos.copy(e);
+            grimpe = null;
+            surLeSol = true; etatSaut = false; tempsAir = 0; tempsSol = 0.2;
+            tempsImmobile = 0; vitesseH = 0;
+            dernierPointSur.copy(pos);
+        }
+    }
+
+    // ── Action (clic droit / E) : ouvrir ou fermer la porte visée ──
     function agir() {
-        if (mode !== 'perso' || mort || relever > 0) return;
-        coup = 1;
-        tempsImmobile = 0;
-        danse = false;
-        geste('Punch_Combo_1', COUP_DEBUT, COUP_DUREE, COUP_VITESSE);
+        if (mode !== 'perso' || mort || relever > 0 || grimpe || assis) return;
+        if (pompes) { if (pompes.phase !== 'montee') pompes.phase = 'montee'; return; }   // se relève d'abord
+        if (coupRestant > 0 || boxe) return;                          // geste en cours
 
         rayonSouris.setFromCamera(new THREE.Vector2(0, 0), camera);
         rayonSouris.far = DISTANCE_CAMERA + PORTEE + 1;
@@ -332,15 +626,18 @@ async function demarrer() {
         const dx = pointPorte.x - pos.x, dz = pointPorte.z - pos.z;
         if (Math.hypot(dx, dz) > PORTEE) return;                        // trop loin
 
+        tempsImmobile = 0;
+        danse = false;
         if (porteVisee.cible === 0) {
             // ouvre en s'éloignant du joueur
             const d = new THREE.Vector3(porteVisee.axe.z, 0, -porteVisee.axe.x);
             const v = new THREE.Vector3(pos.x - porteVisee.hinge.x, 0, pos.z - porteVisee.hinge.z);
             porteVisee.cible = (v.dot(d) > 0 ? -1 : 1) * OUVERTURE_PORTE;
-            geste('open_door', PORTE_DEBUT, PORTE_DUREE, PORTE_VITESSE);
         } else {
             porteVisee.cible = 0;
         }
+        geste('open_door', PORTE_DEBUT, PORTE_DUREE, PORTE_VITESSE);   // le geste de la main, à l'ouverture comme à la fermeture
+        coupRestant = PORTE_DUREE / PORTE_VITESSE;
     }
 
     // ── Entrées ──
@@ -351,8 +648,11 @@ async function demarrer() {
         }
         if (e.code === 'KeyO') { passerEnOrbite(); return; }
         if (e.code === 'KeyE') { if (!e.repeat) agir(); return; }
-        if (e.code === 'KeyG') { if (!e.repeat && !mort) danse = !danse; return; }
+        if (e.code === 'KeyG') { if (!e.repeat && !mort && !pompes && !assis) danse = (danse === 'Hip_Hop_Dance_3') ? false : 'Hip_Hop_Dance_3'; return; }
+        if (e.code === 'KeyQ') { if (!e.repeat && !mort && !pompes && !assis) danse = (danse === 'Boxing_Practice') ? false : 'Boxing_Practice'; return; }
+        if (e.code === 'KeyF') { if (!e.repeat) toucheSiege(); return; }
         if (e.code === 'KeyK') { if (!e.repeat) basculerMort(); return; }
+        if (e.code === 'Space' && !e.repeat) tenterGrimper();
         if (e.code === 'Space' || e.code.startsWith('Arrow')) e.preventDefault();
         touches.add(e.code);
     });
@@ -361,7 +661,14 @@ async function demarrer() {
     addEventListener('contextmenu', e => e.preventDefault());
     addEventListener('mousedown', e => {
         if (e.button === 2) agir();
+        // clic gauche maintenu = boxe en boucle (seulement une fois la souris capturée par le jeu)
+        if (e.button === 0 && mode === 'perso' && document.pointerLockElement && !mort && relever <= 0 && !grimpe && !assis) {
+            boxe = true; coup = 1; danse = false; tempsImmobile = 0;
+        }
     });
+    addEventListener('mouseup', e => { if (e.button === 0) boxe = false; });
+    addEventListener('blur', () => { boxe = false; });
+    document.addEventListener('pointerlockchange', () => { if (!document.pointerLockElement) boxe = false; });
     addEventListener('mousemove', e => {
         if (mode !== 'perso' || !document.pointerLockElement) return;
         yaw -= e.movementX * 0.0025;
@@ -399,9 +706,14 @@ async function demarrer() {
         const fx = Math.sin(yaw), fz = Math.cos(yaw);       // direction « avant » de la caméra
         souhait.set(fx * av - fz * dr, 0, fz * av + fx * dr);
         const bouge = souhait.lengthSq() > 0;
-        if (bouge && !mort && relever <= 0) { souhait.normalize(); dirMouv.copy(souhait); }
+        // une touche de déplacement (ou le saut) pendant les pompes : il se relève d'abord
+        if (pompes && pompes.phase !== 'montee' && (bouge || touches.has('Space'))) pompes.phase = 'montee';
+        // une touche de déplacement (ou le saut) quand il est assis : il se lève d'abord
+        if (assis && (assis.phase === 'assis' || assis.phase === 'dort') && (bouge || touches.has('Space'))) leverSiege();
+        const fige = mort || relever > 0 || pompes || coupRestant > 0 || boxe || grimpe || assis;
+        if (bouge && !fige) { souhait.normalize(); dirMouv.copy(souhait); }
         court = touches.has('ShiftLeft') || touches.has('ShiftRight');
-        if (mort || relever > 0) { souhait.set(0, 0, 0); }
+        if (fige) { souhait.set(0, 0, 0); }
         const veutBouger = souhait.lengthSq() > 0;
         if (veutBouger) { danse = false; tempsImmobile = 0; }
         vitesseCible = veutBouger ? (court ? COURSE : MARCHE) : 0;
@@ -562,7 +874,7 @@ async function demarrer() {
     function seRelever() {
         mort = false;
         relever = DUREE_RELEVER;
-        uneFois = null;
+        uneFois = null; pompes = null; coupRestant = 0;
         jouer('Arise', { boucle: false, fondu: 0.1 });
         courant = 'Arise#';
     }
@@ -570,17 +882,62 @@ async function demarrer() {
     function basculerMort() {
         if (mode !== 'perso' || relever > 0) return;
         if (!mort) {
-            mort = true; danse = false; uneFois = null;
+            mort = true; danse = false; uneFois = null; pompes = null; coupRestant = 0; boxe = false; grimpe = null; assis = null;
             jouer('Dead', { boucle: false, fondu: 0.15 });
         } else {
             seRelever();
         }
     }
 
+    // ── Pompes : descendre au sol, NB_POMPES pompes, se relever ──
+    // L'animation « idle_to_push_up » va de debout (0 s) jusqu'en bas d'une pompe (2.5 s).
+    // On la pilote à la main : descente (0 → HAUT), va-et-vient (HAUT ↔ BAS) puis retour (→ 0).
+    function commencerPompes() {
+        jouer('idle_to_push_up', { boucle: true, fondu: 0.3 });
+        actions['idle_to_push_up'].setEffectiveTimeScale(0);      // c'est nous qui avançons le temps
+        pompes = { phase: 'descente', t: 0, rep: 0, sens: 1 };
+        actions['idle_to_push_up'].time = 0;
+    }
+
+    function majPompes(dt) {                       // renvoie true quand c'est fini
+        const p = pompes;
+        if (p.phase === 'descente') {
+            p.t += dt * POMPES_VITESSE_DESCENTE;
+            if (p.t >= POMPES_HAUT) { p.t = POMPES_HAUT; p.phase = 'pompes'; p.sens = 1; }
+        } else if (p.phase === 'pompes') {
+            p.t += p.sens * dt * POMPES_VITESSE;
+            if (p.sens > 0 && p.t >= POMPES_BAS) { p.t = POMPES_BAS; p.sens = -1; }
+            else if (p.sens < 0 && p.t <= POMPES_HAUT) {
+                p.t = POMPES_HAUT; p.sens = 1; p.rep++;
+                if (p.rep >= NB_POMPES) p.phase = 'montee';
+            }
+        } else {
+            p.t -= dt * POMPES_VITESSE_MONTEE;
+            if (p.t <= 0) {
+                pompes = null;
+                tempsImmobile = 0;                  // le compteur d'ennui repart de zéro
+                return true;
+            }
+        }
+        actions['idle_to_push_up'].time = p.t;
+        return false;
+    }
+
     function majAnimation(dt) {
         if (relever > 0) { relever -= dt; if (relever > 0) return; }
         if (mort) return;                                    // « Dead » reste figé sur la dernière image
+        if (grimpe) return;                                  // le grimpé joue tout seul
+        if (assis) return;                                   // assis : majAssis s'en occupe
+        if (coupRestant > 0) coupRestant = Math.max(0, coupRestant - dt);
+        if (pompes && !majPompes(dt)) return;                // true = pompes terminées : on continue normalement
         if (uneFois) { uneFois.reste -= dt; if (uneFois.reste > 0) return; uneFois = null; }
+
+        // Boxe tant que le clic gauche est maintenu : le combo de coups tourne en boucle
+        if (boxe && surLeSol && actions['Punch_Combo_1']) {
+            tempsImmobile = 0; tempsCourse = 0;
+            jouer('Punch_Combo_1', { boucle: true, fondu: 0.12, vitesse: COUP_VITESSE });
+            return;
+        }
 
         if (surLeSol) { tempsSol += dt; tempsAir = 0; } else { tempsAir += dt; tempsSol = 0; }
         if (surLeSol && tempsSol > 0.1) etatSaut = false;
@@ -610,8 +967,8 @@ async function demarrer() {
         }
         tempsCourse = 0;
         tempsImmobile += dt;
-        if (danse) { jouer('Hip_Hop_Dance_3'); return; }
-        if (tempsImmobile > TEMPS_ENNUI) { jouer('idle_to_push_up', { boucle: false, fondu: 0.3 }); return; }
+        if (danse && actions[danse]) { jouer(danse); return; }
+        if (tempsImmobile > TEMPS_ENNUI && actions['idle_to_push_up']) { commencerPompes(); return; }
         jouer('Idle');
     }
 
@@ -673,16 +1030,20 @@ async function demarrer() {
 
         if (mode === 'perso') {
             lireEntrees(dt);
-            const bloque = mort || relever > 0;
+            const bloque = mort || relever > 0 || pompes || coupRestant > 0 || boxe || grimpe || assis;
             const saute = touches.has('Space') && !bloque;
             if (saute && surLeSol && !etatSaut && mixer) {
                 etatSaut = true; danse = false; tempsImmobile = 0; uneFois = null;
                 jouer('Regular_Jump', { boucle: false, fondu: 0.08, vitesse: SAUT_VITESSE, debut: SAUT_DEBUT });
                 courant = 'Regular_Jump#';
             }
-            for (let i = 0; i < PAS_PHYSIQUE; i++) etapePhysique(dt / PAS_PHYSIQUE, saute);
+            if (grimpe) majGrimpe(dt);
+            else if (assis) majAssis(dt);
+            else for (let i = 0; i < PAS_PHYSIQUE; i++) etapePhysique(dt / PAS_PHYSIQUE, saute);
+            if (surLeSol && !grimpe && !assis) ySol = pos.y;
             animerPerso(dt);
             majCamera();
+            majInvite();
         } else {
             controles.update();
         }
