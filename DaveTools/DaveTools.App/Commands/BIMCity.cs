@@ -28,7 +28,7 @@ namespace DaveTools.App.Commands;
 // └─────────────────────────────────────────────────────────────┘
 [Transaction(TransactionMode.ReadOnly)]
 [Commande("BIM\nCity", "Walk through your Revit model like a video game", "Jeux")]
-public class Visite3D : IExternalCommand
+public class BIMCity: IExternalCommand
 {
     public Result Execute(ExternalCommandData commandData, ref string message, ElementSet elements)
     {
