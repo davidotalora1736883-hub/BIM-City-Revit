@@ -108,6 +108,7 @@ public class ExporteurScene
     private SiegeExport? _siege;
     private readonly List<string> _jsonSieges = new();
     private readonly SortedSet<string> _logMobilier = new();
+    private readonly List<string> _jsonPieces = new();        // pièces (Rooms) : nom + contour + hauteurs, pour afficher le nom de la pièce dans le jeu
     private int _total;
     private int _nbElements;
     private bool _tronque;
@@ -192,6 +193,7 @@ public class ExporteurScene
         File.WriteAllLines(Path.Combine(dossierLog, "panneaux_murs_rideaux_log.txt"), _logPanneaux);
         File.WriteAllLines(Path.Combine(dossierLog, "luminaires_log.txt"), _logLuminaires);
         File.WriteAllLines(Path.Combine(dossierLog, "mobilier_log.txt"), _logMobilier);
+        CollecterPieces();
 
         return new ResultatExport(ConstruireJson(), _nbElements, _total, _tronque);
     }
@@ -326,6 +328,63 @@ public class ExporteurScene
         }
     }
 
+    // Les pièces (Rooms) : nom, contour (x, z en mètres, repère du jeu) et hauteurs min/max
+    private void CollecterPieces()
+    {
+        var ic = CultureInfo.InvariantCulture;
+        var pieces = new FilteredElementCollector(_doc).OfCategory(BuiltInCategory.OST_Rooms).WhereElementIsNotElementType();
+        foreach (Element el in pieces)
+        {
+            try
+            {
+                if (el is not Autodesk.Revit.DB.Architecture.Room room || room.Area <= 0) continue;
+                BoundingBoxXYZ? bb = room.get_BoundingBox(null);
+                var boucles = room.GetBoundarySegments(new SpatialElementBoundaryOptions());
+                if (bb == null || boucles == null || boucles.Count == 0) continue;
+
+                // la plus grande boucle = le contour extérieur de la pièce
+                List<XYZ>? meilleure = null; double meilleureAire = -1;
+                foreach (var boucle in boucles)
+                {
+                    var pts = new List<XYZ>();
+                    foreach (BoundarySegment seg in boucle)
+                    {
+                        Curve c = seg.GetCurve();
+                        IList<XYZ> t = c.Tessellate();
+                        for (int i = 0; i < t.Count - 1; i++) pts.Add(t[i]);   // le dernier point = début du segment suivant
+                    }
+                    if (pts.Count < 3) continue;
+                    double aire = 0;
+                    for (int i = 0; i < pts.Count; i++)
+                    {
+                        XYZ a = pts[i], b = pts[(i + 1) % pts.Count];
+                        aire += a.X * b.Y - b.X * a.Y;
+                    }
+                    aire = Math.Abs(aire);
+                    if (aire > meilleureAire) { meilleureAire = aire; meilleure = pts; }
+                }
+                if (meilleure == null) continue;
+
+                string nom = room.get_Parameter(BuiltInParameter.ROOM_NAME)?.AsString() ?? room.Name;
+                nom = nom.Replace("\\", "/").Replace("\"", "'").Replace("\r", " ").Replace("\n", " ").Trim();
+                if (nom.Length == 0) continue;
+
+                var sb = new StringBuilder();
+                sb.Append("{\"n\":\"").Append(nom).Append("\",\"z0\":").Append((bb.Min.Z * PiedsEnMetres).ToString("0.###", ic))
+                  .Append(",\"z1\":").Append((bb.Max.Z * PiedsEnMetres).ToString("0.###", ic)).Append(",\"p\":[");
+                for (int i = 0; i < meilleure.Count; i++)
+                {
+                    if (i > 0) sb.Append(',');
+                    sb.Append((meilleure[i].X * PiedsEnMetres).ToString("0.##", ic)).Append(',')
+                      .Append((-meilleure[i].Y * PiedsEnMetres).ToString("0.##", ic));
+                }
+                sb.Append("]}");
+                _jsonPieces.Add(sb.ToString());
+            }
+            catch { /* une pièce illisible ne doit pas bloquer l'export */ }
+        }
+    }
+
     // Un siège se reconnaît à son nom de famille ou de type (chaise, sofa, banc, tabouret...)
     private static bool NomIndiqueSiege(string nomComplet)
     {
@@ -424,6 +483,7 @@ public class ExporteurScene
             sb.Append('}');
         }
         sb.Append("],\"sieges\":[").Append(string.Join(",", _jsonSieges));
+        sb.Append("],\"pieces\":[").Append(string.Join(",", _jsonPieces));
         sb.Append("],\"stats\":{");
         sb.Append("\"elements\":").Append(_nbElements).Append(',');
         sb.Append("\"triangles\":").Append(_total).Append(',');

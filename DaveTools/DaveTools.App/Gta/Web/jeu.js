@@ -50,6 +50,8 @@ const HAUTEUR_GRIMPE_MAX = 2.1;  // hauteur max (m) d'un rebord qu'on peut grimp
 const PORTEE_GRIMPE = 1.0;       // distance max (m) devant lui pour trouver le mur
 const DUREE_GRIMPE = 1.0;        // durée du grimpé (s) quand il n'y a pas d'animation dédiée
 const ANIM_GRIMPE = '';          // nom exact de l'animation de grimpé dans le GLB ('' = on cherche climb / hang / vault / mantle)
+const ARGENT_PAR_COUP = 10;     // $ gagnés à chaque coup de poing
+const COUP_PERIODE = 0.55;       // secondes entre deux coups (boxe maintenue)
 const PORTEE_SIEGE = 2.4;        // distance max (m) pour s'asseoir sur le siège visé
 const TEMPS_ASSIS_SOMMEIL = 15;
 const HANCHES_AU_DESSUS_SIEGE = 0.10;  // hauteur (m) du bassin au-dessus de l’assise : monte-le si la chaise « traverse » le personnage
@@ -98,8 +100,8 @@ async function demarrer() {
 
     // Petit viseur au centre de l'écran (visible seulement en mode personnage)
     const viseur = document.createElement('div');
-    viseur.style.cssText = 'position:fixed;left:50%;top:50%;width:6px;height:6px;margin:-3px 0 0 -3px;' +
-        'border-radius:50%;background:#fff;box-shadow:0 0 8px #00e5ff;pointer-events:none;display:none';
+    viseur.style.cssText = 'position:fixed;left:50%;top:50%;width:10px;height:10px;margin:-6px 0 0 -6px;border:1px solid rgba(255,255,255,.55);box-sizing:content-box;' +
+        'border-radius:50%;background:transparent;box-shadow:0 0 2px rgba(0,0,0,.35);pointer-events:none;display:none';
     document.body.appendChild(viseur);
 
     // Lumière de fin de journée : ciel chaud en haut, reflets violets au sol, soleil bas orangé
@@ -1015,6 +1017,211 @@ async function demarrer() {
         camera.lookAt(tete);
     }
 
+    // ═════════════ HUD « BIM City » ═════════════
+    const HUD_COULEUR = '#ffb25e';
+    const hudCss = document.createElement('style');
+    hudCss.textContent = `
+      #hud { left:50%!important; top:6px!important; transform:translateX(-50%); font-size:11px!important; opacity:.55; }
+      #aide { left:auto!important; right:12px!important; bottom:10px!important; max-width:300px; text-align:right; font-size:11px!important; opacity:.75; line-height:1.35; }
+      .hud-b { position:fixed; pointer-events:none; font-family:'Arial Black',Impact,'Segoe UI',sans-serif; user-select:none; transition:opacity .25s; }
+      #hud-logo { left:22px; top:14px; line-height:.86; transform:skewX(-8deg); }
+      #hud-logo .a { display:block; font-size:62px; letter-spacing:2px; color:#fff3cf; -webkit-text-stroke:3px #2a1408; paint-order:stroke fill; text-shadow:3px 3px 0 #2a1408, 0 0 14px #ff9a3c; }
+      #hud-logo .b { display:block; font-size:44px; letter-spacing:6px; margin-left:6px; color:#ff9a3c; -webkit-text-stroke:3px #2a1408; paint-order:stroke fill; text-shadow:3px 3px 0 #2a1408; }
+      #hud-logo .c { display:block; font-size:12px; letter-spacing:5px; margin:6px 0 0 8px; color:#fff3cf; text-shadow:1px 1px 0 #2a1408; font-family:'Segoe UI',sans-serif; font-weight:700; }
+      #hud-droite { right:22px; top:16px; display:flex; flex-direction:column; align-items:flex-end; gap:6px; width:230px; }
+      #hud-haut { display:flex; align-items:center; gap:14px; }
+      #hud-icone { width:74px; height:74px; border:4px solid #1a0f08; background:rgba(40,24,12,.55); border-radius:10px; box-shadow:0 0 0 2px #ffb25e55; }
+      #hud-heure { font-size:30px; color:#f3e6c4; -webkit-text-stroke:4px #1a0f08; paint-order:stroke fill; letter-spacing:2px; }
+      #hud-vie { width:140px; height:12px; border:3px solid #1a0f08; background:#3a0d0d; border-radius:2px; overflow:hidden; align-self:flex-end; }
+      #hud-vie i { display:block; height:100%; width:100%; background:linear-gradient(#ff5a4a,#b3180f); transition:width .25s; }
+      #hud-argent { font-size:34px; color:#7ed957; -webkit-text-stroke:5px #11240a; paint-order:stroke fill; letter-spacing:1px; text-shadow:0 0 10px #7ed95755; }
+      #hud-gain { font-size:22px; color:#bff5a0; -webkit-text-stroke:4px #11240a; paint-order:stroke fill; opacity:0; position:fixed; right:30px; top:186px; }
+      #hud-carte { left:20px; bottom:20px; width:208px; height:208px; }
+      #hud-piece { left:50%; bottom:46px; transform:translateX(-50%); font-size:34px; color:#fff3cf; -webkit-text-stroke:5px #2a1408; paint-order:stroke fill; letter-spacing:3px; font-style:italic; text-transform:uppercase; text-shadow:0 0 16px #ff9a3c; opacity:0; white-space:nowrap; }
+    `;
+    document.head.appendChild(hudCss);
+
+    const hudRacine = document.createElement('div');
+    hudRacine.innerHTML = `
+      <div class="hud-b" id="hud-logo"><span class="a">BIM</span><span class="b">CITY</span><span class="c">REVIT EDITION</span></div>
+      <div class="hud-b" id="hud-droite">
+        <div id="hud-haut">
+          <div id="hud-heure">00:00</div>
+          <svg id="hud-icone" viewBox="0 0 64 64">
+            <g stroke="#1a0f08" stroke-width="2.6" stroke-linejoin="round" stroke-linecap="round">
+              <path d="M19 49 h26 v9 a3 3 0 0 1 -3 3 h-20 a3 3 0 0 1 -3 -3 z" fill="#c9b38a"/>
+              <path d="M12 29 q0 -4 4 -4 h32 q4 0 4 4 v14 q0 8 -8 8 h-24 q-8 0 -8 -8 z" fill="#f1ddb6"/>
+              <rect x="11" y="13" width="11" height="22" rx="5.5" fill="#f1ddb6"/>
+              <rect x="21" y="9" width="11" height="25" rx="5.5" fill="#f1ddb6"/>
+              <rect x="31" y="9" width="11" height="25" rx="5.5" fill="#f1ddb6"/>
+              <rect x="41" y="13" width="11" height="22" rx="5.5" fill="#f1ddb6"/>
+              <path d="M8 38 q0 -6 7 -6 h22 q6 0 6 6 q0 6 -6 6 h-18 q-11 0 -11 -6 z" fill="#f1ddb6"/>
+            </g>
+            <path d="M16.5 20 v5 M26.5 17 v6 M36.5 17 v6 M46.5 20 v5" stroke="#1a0f08" stroke-width="2" stroke-linecap="round" fill="none" opacity=".75"/>
+          </svg>
+        </div>
+        <div id="hud-vie"><i></i></div>
+        <div id="hud-argent">$00000000</div>
+      </div>
+      <div class="hud-b" id="hud-gain">+10 $</div>
+      <canvas class="hud-b" id="hud-carte" width="208" height="208"></canvas>
+      <div class="hud-b" id="hud-piece"></div>`;
+    document.body.appendChild(hudRacine);
+    const elLogo = document.getElementById('hud-logo'), elDroite = document.getElementById('hud-droite'),
+          elHeure = document.getElementById('hud-heure'), elVie = document.querySelector('#hud-vie i'),
+          elArgent = document.getElementById('hud-argent'), elGain = document.getElementById('hud-gain'),
+          elCarte = document.getElementById('hud-carte'), elPiece = document.getElementById('hud-piece');
+    const ctxCarte = elCarte.getContext('2d');
+    const touteLaHud = [elLogo, elDroite, elCarte, elPiece];
+
+    // ── Argent : chaque coup de poing rapporte ──
+    let argent = 0, argentAffiche = 0, minuteurCoup = 0, gainTemps = 0, gainTotal = 0;
+    function gagner(n) {
+        argent += n;
+        gainTotal = gainTemps > 0 ? gainTotal + n : n;
+        gainTemps = 1.2;
+        elGain.textContent = '+' + gainTotal + ' $';
+    }
+
+    // ── Pièces Revit : le nom s'affiche quand on entre dans une pièce ──
+    const pieces = (data.pieces ?? []).map(d => {
+        let x0 = 1e9, x1 = -1e9, z0 = 1e9, z1 = -1e9;
+        for (let i = 0; i < d.p.length; i += 2) {
+            x0 = Math.min(x0, d.p[i]); x1 = Math.max(x1, d.p[i]);
+            z0 = Math.min(z0, d.p[i + 1]); z1 = Math.max(z1, d.p[i + 1]);
+        }
+        return { n: d.n, y0: d.z0, y1: d.z1, p: d.p, x0, x1, z0, z1 };
+    });
+    function pieceA(x, y, z) {
+        for (const r of pieces) {
+            if (x < r.x0 || x > r.x1 || z < r.z0 || z > r.z1 || y < r.y0 - 0.3 || y > r.y1) continue;
+            let dedans = false;
+            for (let i = 0, j = r.p.length - 2; i < r.p.length; j = i, i += 2) {
+                const xi = r.p[i], zi = r.p[i + 1], xj = r.p[j], zj = r.p[j + 1];
+                if ((zi > z) !== (zj > z) && x < (xj - xi) * (z - zi) / (zj - zi) + xi) dedans = !dedans;
+            }
+            if (dedans) return r.n;
+        }
+        return '';
+    }
+    let pieceActuelle = '', pieceTemps = 0, pieceMinuteur = 0;
+
+    // ── Minimap : coupe horizontale vue du dessus, rendue dans une petite texture ──
+    const CARTE_RAYON = 16;          // mètres autour du personnage
+    const CARTE_COUPE = 1.5;         // on retire tout ce qui est plus haut que ça (plafonds, toits)
+    const rtCarte = new THREE.WebGLRenderTarget(192, 192, { samples: 4 });
+    rtCarte.texture.colorSpace = THREE.SRGBColorSpace;
+    const camCarte = new THREE.OrthographicCamera(-CARTE_RAYON, CARTE_RAYON, CARTE_RAYON, -CARTE_RAYON, 1, 200);
+    const pixelsCarte = new Uint8Array(192 * 192 * 4);
+    const toileCarte = document.createElement('canvas'); toileCarte.width = toileCarte.height = 192;
+    const ctxToile = toileCarte.getContext('2d');
+    const imgCarte = ctxToile.createImageData(192, 192);
+    const _fwd = new THREE.Vector3(), _clr = new THREE.Color();
+    let imageCarte = 0;
+
+    function rendreCarte(forward) {
+        const oldFog = scene.fog, oldCiel = ciel.visible, oldPerso = perso.visible;
+        const oldAlpha = renderer.getClearAlpha(); renderer.getClearColor(_clr); const oldHex = _clr.getHex();
+        scene.fog = null; ciel.visible = false; perso.visible = false;
+        camCarte.up.set(forward.x, 0, forward.z);
+        camCarte.position.set(pos.x, pos.y + 100, pos.z);
+        camCarte.lookAt(pos.x, pos.y, pos.z);
+        camCarte.near = 100 - CARTE_COUPE;
+        camCarte.far = 100 + 40;
+        camCarte.updateProjectionMatrix();
+        renderer.setClearColor(0x2b1d12, 1);
+        renderer.setRenderTarget(rtCarte);
+        renderer.clear();
+        renderer.render(scene, camCarte);
+        renderer.setRenderTarget(null);
+        renderer.setClearColor(oldHex, oldAlpha);
+        scene.fog = oldFog; ciel.visible = oldCiel; perso.visible = oldPerso;
+        renderer.readRenderTargetPixels(rtCarte, 0, 0, 192, 192, pixelsCarte);
+        // le bas de l'image GPU est la ligne 0 : on retourne verticalement en recopiant
+        for (let y = 0; y < 192; y++) {
+            imgCarte.data.set(pixelsCarte.subarray((191 - y) * 768, (192 - y) * 768), y * 768);
+        }
+        ctxToile.putImageData(imgCarte, 0, 0);
+    }
+
+    function dessinerCarte(forward) {
+        const W = 208, c = W / 2, R = 96;
+        ctxCarte.clearRect(0, 0, W, W);
+        ctxCarte.save();
+        ctxCarte.beginPath(); ctxCarte.arc(c, c, R, 0, Math.PI * 2); ctxCarte.clip();
+        ctxCarte.filter = 'sepia(.55) saturate(.9) contrast(1.1) brightness(.95)';
+        ctxCarte.drawImage(toileCarte, c - R, c - R, R * 2, R * 2);
+        ctxCarte.filter = 'none';
+        ctxCarte.restore();
+        // anneau
+        ctxCarte.lineWidth = 6; ctxCarte.strokeStyle = '#1a0f08';
+        ctxCarte.beginPath(); ctxCarte.arc(c, c, R + 2, 0, Math.PI * 2); ctxCarte.stroke();
+        ctxCarte.lineWidth = 1.5; ctxCarte.strokeStyle = '#ffb25eaa';
+        ctxCarte.beginPath(); ctxCarte.arc(c, c, R - 1, 0, Math.PI * 2); ctxCarte.stroke();
+        // flèche du joueur (toujours vers le haut)
+        ctxCarte.fillStyle = '#fff3cf'; ctxCarte.strokeStyle = '#1a0f08'; ctxCarte.lineWidth = 2.5;
+        ctxCarte.beginPath(); ctxCarte.moveTo(c, c - 9); ctxCarte.lineTo(c + 6.5, c + 7); ctxCarte.lineTo(c, c + 3); ctxCarte.lineTo(c - 6.5, c + 7); ctxCarte.closePath();
+        ctxCarte.fill(); ctxCarte.stroke();
+        // le N tourne autour de l'anneau (le nord de Revit est vers -z)
+        const nx = -forward.x, nu = -forward.z;
+        const nxp = c + nx * (R + 2), nyp = c - nu * (R + 2);
+        ctxCarte.fillStyle = '#1a0f08'; ctxCarte.beginPath(); ctxCarte.arc(nxp, nyp, 12, 0, Math.PI * 2); ctxCarte.fill();
+        ctxCarte.fillStyle = '#ffb25e'; ctxCarte.font = "900 17px 'Arial Black',Impact,sans-serif";
+        ctxCarte.textAlign = 'center'; ctxCarte.textBaseline = 'middle'; ctxCarte.fillText('N', nxp, nyp + 1);
+    }
+
+    let heureTexte = '';
+    function majHud(dt) {
+        const actif = mode === 'perso';
+        for (const e of touteLaHud) e.style.opacity = actif ? (e === elPiece ? e.style.opacity : 1) : 0;
+        if (!actif) { elGain.style.opacity = 0; return; }
+
+        // heure de l'ordinateur
+        const d = new Date();
+        const h = String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0');
+        if (h !== heureTexte) { heureTexte = h; elHeure.textContent = h; }
+
+        // vie (décorative) : vide quand il est mort
+        const cibleVie = mort ? 0 : 100;
+        const vie = parseFloat(elVie.dataset.v ?? '100');
+        const v2 = vie + (cibleVie - vie) * Math.min(1, 4 * dt);
+        elVie.dataset.v = v2; elVie.style.width = v2.toFixed(0) + '%';
+
+        // argent : un coup de poing = +ARGENT_PAR_COUP
+        if (boxe && surLeSol && !mort) {
+            minuteurCoup -= dt;
+            if (minuteurCoup <= 0) { gagner(ARGENT_PAR_COUP); minuteurCoup = COUP_PERIODE; }
+        } else minuteurCoup = 0;
+        argentAffiche += (argent - argentAffiche) * Math.min(1, 10 * dt);
+        if (Math.abs(argent - argentAffiche) < 0.5) argentAffiche = argent;
+        elArgent.textContent = '$' + String(Math.round(argentAffiche)).padStart(8, '0');
+        if (gainTemps > 0) {
+            gainTemps -= dt;
+            elGain.style.opacity = Math.min(1, gainTemps * 2);
+            elGain.style.transform = 'translateY(' + ((1.2 - gainTemps) * -14).toFixed(1) + 'px)';
+        } else elGain.style.opacity = 0;
+
+        // nom de la pièce
+        pieceMinuteur -= dt;
+        if (pieceMinuteur <= 0 && pieces.length) {
+            pieceMinuteur = 0.25;
+            const n = pieceA(pos.x, pos.y + 0.4, pos.z);
+            if (n !== pieceActuelle) {
+                pieceActuelle = n;
+                if (n) { elPiece.textContent = n; pieceTemps = 4; }
+            }
+        }
+        if (pieceTemps > 0) { pieceTemps -= dt; elPiece.style.opacity = Math.min(1, pieceTemps * 1.5); }
+        else elPiece.style.opacity = 0;
+
+        // minimap : on la redessine 1 image sur 3
+        camera.getWorldDirection(_fwd); _fwd.y = 0;
+        if (_fwd.lengthSq() < 1e-6) _fwd.set(0, 0, -1);
+        _fwd.normalize();
+        if ((imageCarte++ % 3) === 0) rendreCarte(_fwd);
+        dessinerCarte(_fwd);
+    }
+
     // ── Boucle principale ──
     const horloge = new THREE.Clock();
     renderer.setAnimationLoop(() => {
@@ -1049,6 +1256,7 @@ async function demarrer() {
         }
         ciel.position.copy(camera.position);
         renderer.render(scene, camera);
+        majHud(dt);
     });
 }
 
