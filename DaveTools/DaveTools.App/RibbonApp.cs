@@ -1,4 +1,6 @@
-﻿using System.Reflection;
+﻿using System.IO;
+using System.Reflection;
+using System.Windows.Media.Imaging;
 using Autodesk.Revit.UI;
 
 namespace DaveTools.App;
@@ -13,6 +15,7 @@ public class RibbonApp : IExternalApplication
 
         Assembly assembly = Assembly.GetExecutingAssembly();
         string dll = assembly.Location;
+        string dossierIcones = Path.Combine(Path.GetDirectoryName(dll) ?? "", "Gta", "Icone");
         var panneaux = new Dictionary<string, RibbonPanel>();
 
         // Cherche toutes les commandes qui portent l'attribut [Commande]
@@ -37,10 +40,29 @@ public class RibbonApp : IExternalApplication
             {
                 ToolTip = attr.Description
             };
+            // Icône du bouton : Gta\Icone\<NomDeLaClasse>_32.png et _16.png (facultatives)
+            bouton.LargeImage = ChargerIcone(Path.Combine(dossierIcones, c.Classe.Name + "_32.png"));
+            bouton.Image = ChargerIcone(Path.Combine(dossierIcones, c.Classe.Name + "_16.png"));
             panel.AddItem(bouton);
         }
 
         return Result.Succeeded;
+    }
+
+    private static BitmapImage? ChargerIcone(string chemin)
+    {
+        try
+        {
+            if (!File.Exists(chemin)) return null;
+            var img = new BitmapImage();
+            img.BeginInit();
+            img.UriSource = new Uri(chemin);
+            img.CacheOption = BitmapCacheOption.OnLoad;
+            img.EndInit();
+            img.Freeze();
+            return img;
+        }
+        catch { return null; }
     }
 
     public Result OnShutdown(UIControlledApplication application) => Result.Succeeded;

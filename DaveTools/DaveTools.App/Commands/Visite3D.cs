@@ -27,7 +27,7 @@ namespace DaveTools.App.Commands;
 // │ 1. LA COMMANDE (le bouton dans le ruban)                    │
 // └─────────────────────────────────────────────────────────────┘
 [Transaction(TransactionMode.ReadOnly)]
-[Commande("Visite\n3D", "Se promener à pied dans la vue 3D active", "Jeux")]
+[Commande("BIM\nCity", "Walk through your Revit model like a video game", "Jeux")]
 public class Visite3D : IExternalCommand
 {
     public Result Execute(ExternalCommandData commandData, ref string message, ElementSet elements)
@@ -179,13 +179,15 @@ public class ExporteurScene
         // Les liens Revit cochés dans le menu (leur contenu est replacé avec la position du lien)
         ExporterLiens(vue);
 
-        // Journal des portes : AppData\Local\DaveTools\portes_log.txt
+#if DEBUG
+        // Journaux de mise au point : seulement dans la version Debug (jamais chez les utilisateurs)
         string dossierLog = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "DaveTools");
         Directory.CreateDirectory(dossierLog);
         File.WriteAllLines(Path.Combine(dossierLog, "portes_log.txt"), _log);
         File.WriteAllLines(Path.Combine(dossierLog, "panneaux_murs_rideaux_log.txt"), _logPanneaux);
         File.WriteAllLines(Path.Combine(dossierLog, "luminaires_log.txt"), _logLuminaires);
         File.WriteAllLines(Path.Combine(dossierLog, "mobilier_log.txt"), _logMobilier);
+#endif
         CollecterPieces();
 
         return new ResultatExport(ConstruireJson(), _nbElements, _total, _coupe);
@@ -303,9 +305,11 @@ public class ExporteurScene
             finally { _doc = hote; _tr = Transform.Identity; _porte = null; _siege = null; }
         }
 
+#if DEBUG
         string dossierLog = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "DaveTools");
         Directory.CreateDirectory(dossierLog);
         File.WriteAllLines(Path.Combine(dossierLog, "liens_log.txt"), journal);
+#endif
     }
 
     // Un élément d'un lien est gardé si sa catégorie est visible dans la vue et s'il est dans la boîte de coupe
@@ -691,8 +695,25 @@ public class FenetreVisite3D : Window
         _lecteur = lecteur;
         _evenement = evenement;
         Ouverte = this;
-        Closed += (s, e) => { Ouverte = null; _evenement.Dispose(); };
-        Title = "DaveTools - Visite 3D";
+        Closed += (s, e) =>
+        {
+            Ouverte = null;
+            _evenement.Dispose();
+            try { _web.Dispose(); _jeu.Dispose(); } catch { }        // libère les fichiers avant de les effacer
+            EffacerCopiesDuModele();
+        };
+        Title = "DaveTools - BIM City";
+        try
+        {
+            string logo = Path.Combine(Path.GetDirectoryName(typeof(FenetreVisite3D).Assembly.Location)!, "Gta", "Icone", "bimcity_256.png");
+            if (File.Exists(logo))
+            {
+                var img = new System.Windows.Media.Imaging.BitmapImage();
+                img.BeginInit(); img.UriSource = new Uri(logo); img.CacheOption = System.Windows.Media.Imaging.BitmapCacheOption.OnLoad; img.EndInit();
+                Icon = img;
+            }
+        }
+        catch { }
         Width = 1200;
         Height = 750;
         WindowStartupLocation = WindowStartupLocation.CenterOwner;
@@ -701,6 +722,7 @@ public class FenetreVisite3D : Window
         string racine = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "DaveTools");
         _dossier = Path.Combine(racine, "Visite3D");
         Directory.CreateDirectory(_dossier);
+        EffacerCopiesDuModele();      // au cas où la dernière fermeture n'aurait pas pu tout effacer
         CopierPageWeb(_dossier);
         // La liste des vues 3D pour le menu (menu.html)
         var liensRevit = new List<object>();
@@ -745,6 +767,15 @@ public class FenetreVisite3D : Window
                 Close();
             }
         };
+    }
+
+    // La maquette ne reste pas sur le disque : on efface la scène exportée et la liste des vues/liens
+    private void EffacerCopiesDuModele()
+    {
+        foreach (string nom in new[] { "scene.json", "menu_data.json" })
+        {
+            try { File.Delete(Path.Combine(_dossier, nom)); } catch { }
+        }
     }
 
     // Réglages communs aux deux pages web (menu et jeu)
@@ -844,7 +875,12 @@ public class FenetreVisite3D : Window
     /// En Debug, on copie depuis les SOURCES du projet : on modifie jeu.js,
     /// on relance la commande dans Revit, et c'est pris en compte sans recompiler.
     /// </summary>
+#if DEBUG
+    // En Debug seulement : on copie depuis les sources du projet ([CallerFilePath] mettrait sinon un chemin perso dans le .dll)
     private static void CopierPageWeb(string destination, [CallerFilePath] string fichierSource = "")
+#else
+    private static void CopierPageWeb(string destination)
+#endif
     {
         string? gta = null;
 #if DEBUG
