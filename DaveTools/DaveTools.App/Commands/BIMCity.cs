@@ -28,7 +28,7 @@ namespace DaveTools.App.Commands;
 // └─────────────────────────────────────────────────────────────┘
 [Transaction(TransactionMode.ReadOnly)]
 [Commande("BIM\nCity", "Walk through your Revit model like a video game", "Jeux")]
-public class BIMCity: IExternalCommand
+public class BIMCity : IExternalCommand
 {
     public Result Execute(ExternalCommandData commandData, ref string message, ElementSet elements)
     {
@@ -142,6 +142,9 @@ public class ExporteurScene
     private Document _doc;                        // document lu en ce moment : la maquette, puis chaque lien visible
     private Transform _tr = Transform.Identity;   // position du lien dans la maquette (identité pour la maquette elle-même)
     private View3D? _vue;
+    private bool _boiteActive;                    // la vue a une boîte de coupe active : tout ce qui est dehors est ignoré, ce qui la traverse est coupé
+    private Transform _boiteInv = Transform.Identity;
+    private XYZ _boiteMin = XYZ.Zero, _boiteMax = XYZ.Zero;
     private readonly Dictionary<long, bool> _catCachee = new();
     private readonly List<float> _pOpaque = new(), _cOpaque = new();
     private readonly List<float> _pVerre = new(), _cVerre = new();
@@ -170,6 +173,18 @@ public class ExporteurScene
     {
         // Pas de DetailLevel avec View : Revit refuse les deux ensemble
         _vue = vue;
+        _boiteActive = false;
+        if (vue.IsSectionBoxActive)
+        {
+            try
+            {
+                BoundingBoxXYZ boite = vue.GetSectionBox();
+                _boiteInv = boite.Transform.Inverse;
+                _boiteMin = boite.Min; _boiteMax = boite.Max;
+                _boiteActive = true;
+            }
+            catch { _boiteActive = false; }
+        }
         var options = new Options { View = vue, ComputeReferences = false };
         // Avec des liens cochés, la maquette n'a droit qu'à la moitié du budget : le reste est partagé entre les liens
         _limite = LiensChoisis.Count > 0 ? MaxTriangles / 2 : MaxTriangles;
@@ -201,6 +216,7 @@ public class ExporteurScene
             if (_tronque) break;
             if (el.Category == null || el.Category.CategoryType != CategoryType.Model) continue;
             if (dansLien && !ElementDuLienVisible(el)) continue;
+            if (!dansLien && !DansBoiteDeCoupe(el)) continue;
 
             GeometryElement? geo = el.get_Geometry(options);
             if (geo == null) continue;
@@ -464,27 +480,103 @@ public class ExporteurScene
         {
             if (_total >= _limite) { _tronque = true; return; }
             MeshTriangle tri = maillage.get_Triangle(i);
-            for (int k = 0; k < 3; k++)
+            XYZ v0 = _tr.OfPoint(tri.get_Vertex(0));
+            XYZ v1 = _tr.OfPoint(tri.get_Vertex(1));
+            XYZ v2 = _tr.OfPoint(tri.get_Vertex(2));
+
+            if (!_boiteActive)
             {
-                XYZ v = _tr.OfPoint(tri.get_Vertex(k));
-                // Revit (x, y, z) Z vers le haut -> Three.js (x, z, -y) Y vers le haut, en mètres
-                p.Add((float)(v.X * PiedsEnMetres));
-                p.Add((float)(v.Z * PiedsEnMetres));
-                p.Add((float)(-v.Y * PiedsEnMetres));
-
-                _siege?.Ajouter(v);
-
-                if (porte != null)
-                {
-                    double t = (v.X - porte.Origine.X) * porte.Main.X + (v.Y - porte.Origine.Y) * porte.Main.Y;
-                    if (t < porte.TMin) porte.TMin = t;
-                    if (t > porte.TMax) porte.TMax = t;
-                }
+                EmettreTriangle(p, c, r, g, b, porte, v0, v1, v2);
+                continue;
             }
-            c.Add(r); c.Add(g); c.Add(b);
-            _total++;
-            _elementAContribue = true;
+
+            // Boîte de coupe : le triangle est gardé, coupé ou jeté selon sa position (comme dans Revit)
+            XYZ q0 = _boiteInv.OfPoint(v0), q1 = _boiteInv.OfPoint(v1), q2 = _boiteInv.OfPoint(v2);
+            if (DehorsMemeCote(q0, q1, q2)) continue;
+            if (Dedans(q0) && Dedans(q1) && Dedans(q2))
+            {
+                EmettreTriangle(p, c, r, g, b, porte, v0, v1, v2);
+                continue;
+            }
+
+            var poly = new List<(XYZ w, XYZ q)> { (v0, q0), (v1, q1), (v2, q2) };
+            for (int axe = 0; axe < 3 && poly.Count >= 3; axe++)
+            {
+                poly = CouperPlan(poly, axe, Coord(_boiteMin, axe), true);
+                if (poly.Count >= 3) poly = CouperPlan(poly, axe, Coord(_boiteMax, axe), false);
+            }
+            // le polygone coupé est redécoupé en triangles (éventail)
+            for (int k = 1; k + 1 < poly.Count; k++)
+            {
+                if (_total >= _limite) { _tronque = true; return; }
+                EmettreTriangle(p, c, r, g, b, porte, poly[0].w, poly[k].w, poly[k + 1].w);
+            }
         }
+    }
+
+    // Écrit un triangle (3 points déjà dans le repère de la maquette)
+    private void EmettreTriangle(List<float> p, List<float> c, float r, float g, float b, PorteExport? porte, XYZ v0, XYZ v1, XYZ v2)
+    {
+        for (int k = 0; k < 3; k++)
+        {
+            XYZ v = k == 0 ? v0 : (k == 1 ? v1 : v2);
+            // Revit (x, y, z) Z vers le haut -> Three.js (x, z, -y) Y vers le haut, en mètres
+            p.Add((float)(v.X * PiedsEnMetres));
+            p.Add((float)(v.Z * PiedsEnMetres));
+            p.Add((float)(-v.Y * PiedsEnMetres));
+
+            _siege?.Ajouter(v);
+
+            if (porte != null)
+            {
+                double t = (v.X - porte.Origine.X) * porte.Main.X + (v.Y - porte.Origine.Y) * porte.Main.Y;
+                if (t < porte.TMin) porte.TMin = t;
+                if (t > porte.TMax) porte.TMax = t;
+            }
+        }
+        c.Add(r); c.Add(g); c.Add(b);
+        _total++;
+        _elementAContribue = true;
+    }
+
+    // ── Découpe par la boîte de coupe (calculs dans le repère de la boîte) ──
+    private static double Coord(XYZ q, int axe) => axe == 0 ? q.X : (axe == 1 ? q.Y : q.Z);
+
+    private bool Dedans(XYZ q) =>
+        q.X >= _boiteMin.X && q.X <= _boiteMax.X && q.Y >= _boiteMin.Y && q.Y <= _boiteMax.Y && q.Z >= _boiteMin.Z && q.Z <= _boiteMax.Z;
+
+    // Les 3 points sont du même côté « dehors » d'une des 6 faces : le triangle est entièrement hors de la boîte
+    private bool DehorsMemeCote(XYZ a, XYZ b, XYZ c)
+    {
+        for (int axe = 0; axe < 3; axe++)
+        {
+            double mn = Coord(_boiteMin, axe), mx = Coord(_boiteMax, axe);
+            double x0 = Coord(a, axe), x1 = Coord(b, axe), x2 = Coord(c, axe);
+            if (x0 < mn && x1 < mn && x2 < mn) return true;
+            if (x0 > mx && x1 > mx && x2 > mx) return true;
+        }
+        return false;
+    }
+
+    // Garde la partie du polygone du bon côté du plan (Sutherland-Hodgman) ; les nouveaux points sont calculés sur le plan
+    private static List<(XYZ w, XYZ q)> CouperPlan(List<(XYZ w, XYZ q)> poly, int axe, double limite, bool garderPlusGrand)
+    {
+        var res = new List<(XYZ w, XYZ q)>(poly.Count + 2);
+        for (int i = 0; i < poly.Count; i++)
+        {
+            var a = poly[i];
+            var b = poly[(i + 1) % poly.Count];
+            double da = Coord(a.q, axe) - limite, db = Coord(b.q, axe) - limite;
+            if (!garderPlusGrand) { da = -da; db = -db; }
+            bool ia = da >= 0, ib = db >= 0;
+            if (ia) res.Add(a);
+            if (ia != ib)
+            {
+                double t = da / (da - db);
+                res.Add((a.w + (b.w - a.w) * t, a.q + (b.q - a.q) * t));
+            }
+        }
+        return res;
     }
 
     // Les pièces (Rooms) : nom, contour (x, z en mètres, repère du jeu) et hauteurs min/max
@@ -497,6 +589,7 @@ public class ExporteurScene
             try
             {
                 if (el is not Autodesk.Revit.DB.Architecture.Room room || room.Area <= 0) continue;
+                if (!DansBoiteDeCoupe(room)) continue;
                 BoundingBoxXYZ? bb = room.get_BoundingBox(null);
                 var boucles = room.GetBoundarySegments(new SpatialElementBoundaryOptions());
                 if (bb == null || boucles == null || boucles.Count == 0) continue;
