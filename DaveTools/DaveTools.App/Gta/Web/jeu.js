@@ -12,12 +12,37 @@ const aide = document.getElementById('aide');
 const version = new URLSearchParams(location.search).get('v') ?? '0';
 
 function erreur(e) {
+    document.getElementById('chargement-jeu')?.remove();
     hud.textContent = 'Erreur : ' + (e?.message ?? e);
     hud.style.color = '#ff8080';
     console.error(e);
 }
 addEventListener('error', ev => erreur(ev.error ?? ev.message));
 addEventListener('unhandledrejection', ev => erreur(ev.reason));
+
+// ── Écran de chargement (la suite de la barre du menu : de 60 % à 100 %) ──
+const chgStyle = document.createElement('style');
+chgStyle.textContent = `
+  #chargement-jeu { position:fixed; inset:0; z-index:9999; display:flex; align-items:center; justify-content:center; background:rgba(20,10,5,.92); transition:opacity .5s; }
+  #chargement-jeu .boite { width:min(680px,86vw); text-align:center; }
+  #chargement-jeu h3 { margin:0 0 18px; font:italic 900 30px 'Arial Black',Impact,sans-serif; letter-spacing:4px; text-transform:uppercase; color:#fff3cf; -webkit-text-stroke:4px #2a1408; paint-order:stroke fill; text-shadow:0 0 16px #ff9a3c; }
+  #chargement-jeu .piste { height:26px; border:4px solid #1a0f08; border-radius:4px; background:#2d1a0d; overflow:hidden; box-shadow:0 0 20px #ff9a3c44; }
+  #chargement-jeu .remplie { height:100%; width:60%; background:linear-gradient(#ffd28a,#ff9a3c); transition:width .25s; position:relative; overflow:hidden; }
+  #chargement-jeu .remplie::after { content:''; position:absolute; top:0; bottom:0; width:60px; background:linear-gradient(90deg,transparent,#fff8,transparent); animation:reflet-jeu 1.3s linear infinite; }
+  @keyframes reflet-jeu { from { transform:translateX(-80px); } to { transform:translateX(760px); } }
+  #chargement-jeu .pct { margin-top:12px; font:900 22px 'Arial Black',sans-serif; color:#7ed957; }
+  #chargement-jeu .txt { margin-top:6px; font:16px 'Segoe UI',sans-serif; color:#ffd28a; min-height:22px; }`;
+document.head.appendChild(chgStyle);
+const chargement = document.createElement('div');
+chargement.id = 'chargement-jeu';
+chargement.innerHTML = '<div class="boite"><h3>Building your city</h3><div class="piste"><div class="remplie"></div></div><div class="pct">60 %</div><div class="txt">Loading the scene…</div></div>';
+document.body.appendChild(chargement);
+const chgBarre = chargement.querySelector('.remplie'), chgPct = chargement.querySelector('.pct'), chgTxt = chargement.querySelector('.txt');
+function etape(pct, texte) { chgBarre.style.width = pct + '%'; chgPct.textContent = pct + ' %'; chgTxt.textContent = texte; return new Promise(r => setTimeout(r, 30)); }
+function finChargement() {
+    chgBarre.style.width = '100%'; chgPct.textContent = '100 %'; chgTxt.textContent = 'Ready!';
+    setTimeout(() => { chargement.style.opacity = '0'; setTimeout(() => chargement.remove(), 600); }, 250);
+}
 
 // ── RÉGLAGES ────────────────────────────────────────────────────
 const HAUTEUR = 1.75;          // taille du personnage (m)
@@ -84,7 +109,7 @@ const AMBIANCE = {
     coinsSombres: 0.5                     // 0 = pas de coins sombres
 };
 
-const AIDE_ORBITE = 'DOUBLE-CLICK on the ground to choose where your character appears  ·  left drag = rotate  ·  right drag = move  ·  wheel = zoom  ·  M = main menu';
+const AIDE_ORBITE = 'DOUBLE-CLICK on the ground to choose where your character appears  ·  left drag = rotate  ·  right drag = move  ·  wheel = zoom  ·  O = whole model  ·  M = main menu';
 const AIDE_PERSO = 'WASD = walk · Shift = run · Space = jump (again near a ledge = climb) · mouse = camera · hold LEFT CLICK = punch · RIGHT CLICK = open a door · F = sit (aim at a seat) · G = dance · O = orbit view · M = main menu · Esc = release the mouse (to click in Revit)';
 
 async function demarrer() {
@@ -106,6 +131,20 @@ async function demarrer() {
     viseur.style.cssText = 'position:fixed;left:50%;top:50%;width:10px;height:10px;margin:-6px 0 0 -6px;border:1px solid rgba(255,255,255,.55);box-sizing:content-box;' +
         'border-radius:50%;background:transparent;box-shadow:0 0 2px rgba(0,0,0,.35);pointer-events:none;display:none';
     document.body.appendChild(viseur);
+
+    // Message d'aide au centre de l'écran tant que le personnage n'est pas posé (mode orbite)
+    const styleAide = document.createElement('style');
+    styleAide.textContent = `
+      #aide-poser { position:fixed; left:50%; top:50%; transform:translate(-50%,-50%); width:min(860px,86vw); text-align:center;
+        font-family:'Arial Black',Impact,'Segoe UI',sans-serif; font-size:30px; line-height:1.25; letter-spacing:3px; text-transform:uppercase;
+        color:#fff; -webkit-text-stroke:5px #2a1408; paint-order:stroke fill; pointer-events:none; user-select:none; display:none;
+        text-shadow:0 0 8px #fff, 0 0 20px #fff, 0 0 38px #8fe8ff; animation:pulse-aide 1.8s ease-in-out infinite; }
+      @keyframes pulse-aide { 0%,100% { opacity:1; } 50% { opacity:.6; } }`;
+    document.head.appendChild(styleAide);
+    const aidePoser = document.createElement('div');
+    aidePoser.id = 'aide-poser';
+    aidePoser.textContent = 'Double-click on a surface to drop your character into the model';
+    document.body.appendChild(aidePoser);
 
     // Lumière de fin de journée : ciel chaud en haut, reflets violets au sol, soleil bas orangé
     const dirSoleil = new THREE.Vector3(...AMBIANCE.directionSoleil).normalize();
@@ -158,7 +197,19 @@ async function demarrer() {
     scene.add(ciel);
 
     // ── Modèle exporté de Revit ──
-    const data = await (await fetch('scene.json?v=' + version)).json();
+    // Fichier binaire : [taille du texte] [JSON : portes, sièges, pièces, stats] [remplissage] [positions et couleurs en float32]
+    await etape(62, 'Loading the scene file…');
+    const tampon = await (await fetch('scene.bin?v=' + version)).arrayBuffer();
+    await etape(70, 'Reading the model data…');
+    const tailleMeta = new DataView(tampon).getUint32(0, true);
+    const data = JSON.parse(new TextDecoder().decode(new Uint8Array(tampon, 4, tailleMeta)));
+    {
+        let pos = (4 + tailleMeta + 3) & ~3;
+        const lire = n => { const a = new Float32Array(tampon, pos, n); pos += n * 4; return a; };
+        const nOp = data.nOpaque, nVe = data.nVerre;
+        data.opaque = { p: lire(nOp * 9), c: lire(nOp * 3) };
+        data.verre  = { p: lire(nVe * 9), c: lire(nVe * 3) };
+    }
 
     function construire(d, materiau) {
         if (!d.p.length) return null;
@@ -172,12 +223,13 @@ async function demarrer() {
             }
         }
         const g = new THREE.BufferGeometry();
-        g.setAttribute('position', new THREE.Float32BufferAttribute(d.p, 3));
+        g.setAttribute('position', new THREE.BufferAttribute(d.p instanceof Float32Array ? d.p : new Float32Array(d.p), 3));
         g.setAttribute('color', new THREE.BufferAttribute(couleurs, 3));
         g.computeVertexNormals();
         return new THREE.Mesh(g, materiau);
     }
 
+    await etape(75, 'Building the 3D model…');
     const matOpaque = new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide });
     const groupe = new THREE.Group();
     const opaque = construire(data.opaque, matOpaque);
@@ -189,7 +241,7 @@ async function demarrer() {
 
     // ── Collisions : tous les triangles dans une structure rapide (BVH) ──
     hud.textContent = 'Construction des collisions…';
-    await new Promise(r => setTimeout(r, 50));   // laisse le texte s'afficher
+    await etape(85, 'Building collisions… (the longest step, the bar may pause)');
     const nbOpaque = data.opaque.p.length;
     const positions = new Float32Array(nbOpaque + data.verre.p.length);
     positions.set(data.opaque.p, 0);
@@ -282,6 +334,7 @@ async function demarrer() {
     const actions = {};
     try {
         hud.textContent = 'Chargement du personnage…';
+        await etape(96, 'Loading your character…');
         const gltf = await new GLTFLoader().loadAsync(FICHIER_PERSO + '?v=' + version);
         const modele = gltf.scene;
         // Un autre personnage que Dave : on lui applique les animations de Dave
@@ -356,7 +409,9 @@ async function demarrer() {
     const s = data.stats;
     hud.textContent = `${s.elements} éléments · ${s.triangles} triangles · ${portes.length} portes` +
         (s.tronque ? ' · MODÈLE TRONQUÉ (trop lourd : décoche un lien ou coupe avec une boîte de section)' : '');
+    finChargement();
     aide.textContent = AIDE_ORBITE; aide.classList.add('grande');
+    aidePoser.style.display = 'block';
 
     // ── Passer d'un mode à l'autre ──
     function poser(point) {
@@ -372,6 +427,7 @@ async function demarrer() {
         cap = yaw;
         perso.visible = true;
         viseur.style.display = 'block';
+        aidePoser.style.display = 'none';
         mode = 'perso';
         controles.enabled = false;
         const p = renderer.domElement.requestPointerLock();
@@ -379,13 +435,20 @@ async function demarrer() {
         aide.textContent = AIDE_PERSO; aide.classList.remove('grande');
     }
 
+    // Vue d'ensemble de la maquette (comme « zoom étendu » dans Revit) : touche O
+    function vueGenerale() {
+        camera.position.set(centre.x + taille * 0.6, centre.y + taille * 0.5, centre.z + taille * 0.6);
+        controles.target.copy(centre);
+        controles.update();
+    }
+
     function passerEnOrbite() {
-        if (mode === 'orbite') return;
+        if (mode === 'orbite') { vueGenerale(); return; }       // déjà en orbite : O refait la vue d'ensemble
         mode = 'orbite';
         controles.enabled = true;
         viseur.style.display = 'none';
-        controles.target.set(pos.x, pos.y + 1, pos.z);
-        controles.update();
+        aidePoser.style.display = 'block';
+        vueGenerale();
         document.exitPointerLock();
         aide.textContent = AIDE_ORBITE; aide.classList.add('grande');
     }

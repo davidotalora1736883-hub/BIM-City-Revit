@@ -81,6 +81,10 @@ public class LecteurExport : IExternalEventHandler
     public HashSet<long> Liens = new();      // liens Revit cochés dans le menu
     public Action<ResultatExport?, string?>? Fini;
 
+    public Action<int, string>? Progres;     // avancement (0-100) et texte de l'étape, envoyés au menu
+
+    public const int MaxLiens = 4;     // au-delà, on perd le contrôle de ce qui est exporté
+
     public void Execute(UIApplication app)
     {
         var fini = Fini;
@@ -92,8 +96,26 @@ public class LecteurExport : IExternalEventHandler
                 fini?.Invoke(null, "This view could not be found in the project.");
                 return;
             }
-            ResultatExport res = new ExporteurScene(Doc) { LiensChoisis = Liens }.Exporter(vue);
+            Progres?.Invoke(2, "Checking the view…");
+            // Règle 1 : la vue doit avoir une boîte de coupe active (on explore un secteur, pas tout le projet)
+            if (!vue.IsSectionBoxActive)
+            {
+                fini?.Invoke(null, "This 3D view has no Section Box. Turn on the Section Box in the view's properties " +
+                    "(Extents > Section Box), resize it around the sector you want to explore, then launch again.");
+                return;
+            }
+            // Règle 3 : 4 liens au maximum (en plus de la maquette ouverte)
+            if (Liens.Count > MaxLiens)
+            {
+                fini?.Invoke(null, $"Too many linked models selected ({Liens.Count}). Pick {MaxLiens} at most, plus the open model: beyond that the view gets too heavy to control.");
+                return;
+            }
+            ResultatExport res = new ExporteurScene(Doc) { LiensChoisis = Liens, Progres = Progres }.Exporter(vue);
             fini?.Invoke(res, null);
+        }
+        catch (ExportRefuseException ex)
+        {
+            fini?.Invoke(null, ex.Message);
         }
         catch (Exception ex)
         {
@@ -107,7 +129,13 @@ public class LecteurExport : IExternalEventHandler
 // ┌─────────────────────────────────────────────────────────────┐
 // │ 2. LE RÉSULTAT DE L'EXPORT                                  │
 // └─────────────────────────────────────────────────────────────┘
-public record ResultatExport(string Json, int NbElements, int NbTriangles, bool Tronque);
+public record ResultatExport(byte[] Donnees, int NbElements, int NbTriangles, bool Tronque);
+
+// Une vue refusée avec un message clair pour l'utilisateur (pas de boîte de coupe, trop de triangles...)
+public class ExportRefuseException : Exception
+{
+    public ExportRefuseException(string message) : base(message) { }
+}
 
 // ┌─────────────────────────────────────────────────────────────┐
 // │ 3. L'EXPORTEUR : Revit -> triangles -> JSON                 │
@@ -115,7 +143,7 @@ public record ResultatExport(string Json, int NbElements, int NbTriangles, bool 
 public class ExporteurScene
 {
     // ── VARIABLES ──
-    private const int MaxTriangles = 1_500_000;      // plafond de sécurité
+    private const int MaxTriangles = 10_000_000;      // plafond de sécurité
     private const double PiedsEnMetres = 0.3048;
 
     // Une porte = un panneau mobile + sa charnière
@@ -164,6 +192,35 @@ public class ExporteurScene
     private int _limite = MaxTriangles;          // limite de triangles de la source en cours
     private bool _elementAContribue;
     private bool _elementEstLuminaire;
+    // Phase et filtre de phase de la vue : les liens les suivent comme dans Revit
+    private PhaseFilter? _filtrePhase;
+    private string _phaseVueNom = "";
+    private ElementId _phaseHoteId = ElementId.InvalidElementId;   // phase de la vue dans la maquette
+    private ElementId _phaseDocId = ElementId.InvalidElementId;    // phase équivalente dans le document lu (maquette ou lien)
+    private readonly List<(string src, int tri, double vol, string ligne)> _gros = new();   // éléments exportés, pour trouver un bloc inconnu (mise au point)
+    private readonly Dictionary<string, (int n, int tri)> _parCategorie = new();
+    private bool _enLien;                            // on lit un lien Revit (et non la maquette ouverte)
+    public Action<int, string>? Progres;             // avancement envoyé au menu (0 à 100 + texte de l'étape)
+    private int _elementsAttendus, _elementsVus, _dernierPct = -1;
+    private bool _modePortesSeules;                  // méthode « exporteur de Revit » : les portes animées sont lues ici (à l'ancienne), tout le reste vient de Revit
+    // Finesse des courbes dans l'exporteur de Revit : 0 à 15 (Revit affiche à 8 = « normal ». Par défaut ici : 6).
+    // Réglable sans recompiler : un fichier « finesse.txt » dans %LocalAppData%\DaveTools avec juste un nombre (ex. 10).
+    private static int LodRevit
+    {
+        get
+        {
+            try
+            {
+                string f = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "DaveTools", "finesse.txt");
+                if (File.Exists(f) && int.TryParse(File.ReadAllText(f).Trim(), out int v)) return Math.Clamp(v, 0, 15);
+            }
+            catch { }
+            return 6;
+        }
+    }
+    private const int ReservePortes = 150_000;       // triangles gardés pour les portes
+    private readonly List<string> _logMoteur = new();
+    private readonly SortedSet<string> _logIgnores = new();   // sous-catégories ignorées (clearance, cachées...) pour mise au point
 
     public HashSet<long> LiensChoisis { get; set; } = new();   // ids des liens à inclure (cochés dans le menu)
 
@@ -173,6 +230,17 @@ public class ExporteurScene
     {
         // Pas de DetailLevel avec View : Revit refuse les deux ensemble
         _vue = vue;
+        _filtrePhase = null; _phaseVueNom = ""; _phaseHoteId = ElementId.InvalidElementId;
+        try
+        {
+            ElementId idPhase = vue.get_Parameter(BuiltInParameter.VIEW_PHASE)?.AsElementId() ?? ElementId.InvalidElementId;
+            if (idPhase.Value > 0) { _phaseHoteId = idPhase; _phaseVueNom = (_doc.GetElement(idPhase) as Phase)?.Name ?? ""; }
+            ElementId idFiltre = vue.get_Parameter(BuiltInParameter.VIEW_PHASE_FILTER)?.AsElementId() ?? ElementId.InvalidElementId;
+            if (idFiltre.Value > 0) _filtrePhase = _doc.GetElement(idFiltre) as PhaseFilter;
+        }
+        catch { _filtrePhase = null; }
+        _phaseDocId = _phaseHoteId;
+
         _boiteActive = false;
         if (vue.IsSectionBoxActive)
         {
@@ -186,13 +254,13 @@ public class ExporteurScene
             catch { _boiteActive = false; }
         }
         var options = new Options { View = vue, ComputeReferences = false };
-        // Avec des liens cochés, la maquette n'a droit qu'à la moitié du budget : le reste est partagé entre les liens
-        _limite = LiensChoisis.Count > 0 ? MaxTriangles / 2 : MaxTriangles;
-        TraiterElements(new FilteredElementCollector(_doc, vue.Id).WhereElementIsNotElementType(), options, false);
-        if (_tronque) _coupe = true;
+        _logMoteur.Clear();
 
-        // Les liens Revit cochés dans le menu (leur contenu est replacé avec la position du lien)
-        ExporterLiens(vue);
+        // L'exporteur de Revit « dessine » la vue et nous envoie ce qu'elle montre (liens compris)
+        ExporterParRevit(vue, options);
+        _logMoteur.Add($"Total : {_total} triangles, {_nbElements} éléments{(_coupe ? " (COUPÉ : limite atteinte)" : "")}");
+        if (_total == 0)
+            throw new InvalidOperationException("Revit n'a envoyé aucun triangle pour cette vue 3D (vue vide, ou style d'affichage en fil de fer / lignes cachées : essaie « Couleurs uniformes » ou « Réaliste »).");
 
 #if DEBUG
         // Journaux de mise au point : seulement dans la version Debug (jamais chez les utilisateurs)
@@ -202,20 +270,417 @@ public class ExporteurScene
         File.WriteAllLines(Path.Combine(dossierLog, "panneaux_murs_rideaux_log.txt"), _logPanneaux);
         File.WriteAllLines(Path.Combine(dossierLog, "luminaires_log.txt"), _logLuminaires);
         File.WriteAllLines(Path.Combine(dossierLog, "mobilier_log.txt"), _logMobilier);
+        File.WriteAllLines(Path.Combine(dossierLog, "sous_categories_ignorees_log.txt"), _logIgnores);
+        var lignesGros = new List<string>();
+        foreach (var groupe in _gros.GroupBy(g => g.src))
+        {
+            lignesGros.Add("=== " + groupe.Key + " : les 40 éléments au plus grand volume (boîte englobante) ===");
+            lignesGros.AddRange(groupe.OrderByDescending(g => g.vol).Take(40).Select(g => g.ligne));
+            lignesGros.Add("--- catégories (nombre d'éléments, triangles) ---");
+            lignesGros.AddRange(_parCategorie.Where(k => k.Key.StartsWith(groupe.Key + " | ")).OrderByDescending(k => k.Value.tri)
+                                .Select(k => $"{k.Value.n,6} él. | {k.Value.tri,8} tri | {k.Key.Substring(groupe.Key.Length + 3)}"));
+            lignesGros.Add("");
+        }
+        File.WriteAllLines(Path.Combine(dossierLog, "gros_elements_log.txt"), lignesGros);
+        File.WriteAllLines(Path.Combine(dossierLog, "moteur_export_log.txt"), _logMoteur);
 #endif
         CollecterPieces();
 
-        return new ResultatExport(ConstruireJson(), _nbElements, _total, _coupe);
+        // Règle 2 : au-delà de la limite, on n'ouvre pas la vue (mieux vaut refuser que montrer un projet incomplet sans le dire)
+        if (_coupe)
+            throw new ExportRefuseException("This view has too many triangles (over " + (MaxTriangles / 1_000_000) + " million), so it was not opened. " +
+                "Shrink your Section Box to show just one sector, tick fewer linked models, or lower the view's Detail Level " +
+                "(Coarse or Medium) to lighten the families. The model may also be too big or its families too detailed.");
+        Annoncer(60, "Packing the data for the game…");
+        return new ResultatExport(ConstruireBinaire(), _nbElements, _total, _coupe);
+    }
+
+    // Un arbre simple (tronc à 6 faces + feuillage en boule à faible nombre de triangles), en pieds, position = pied du tronc
+    private int DessinerArbre(XYZ pied, double haut, double large)
+    {
+        int n = 0;
+        double rTronc = Math.Max(0.35, large * 0.04);
+        double hTronc = haut * 0.45;
+        double rFeuille = Math.Max(1.5, Math.Min(large * 0.28, haut * 0.17));   // feuillage plus petit qu'avant
+        XYZ cF = pied + new XYZ(0, 0, hTronc + rFeuille * 0.55);
+
+        // tronc
+        const int cotes = 6;
+        for (int i = 0; i < cotes; i++)
+        {
+            double a0 = 2 * Math.PI * i / cotes, a1 = 2 * Math.PI * (i + 1) / cotes;
+            XYZ b0 = pied + new XYZ(Math.Cos(a0) * rTronc, Math.Sin(a0) * rTronc, 0);
+            XYZ b1 = pied + new XYZ(Math.Cos(a1) * rTronc, Math.Sin(a1) * rTronc, 0);
+            XYZ h0 = b0 + new XYZ(0, 0, hTronc + rFeuille * 0.5), h1 = b1 + new XYZ(0, 0, hTronc + rFeuille * 0.5);
+            n += EmettreCoupe(_pOpaque, _cOpaque, 0.36f, 0.26f, 0.16f, null, b0, b1, h1);
+            n += EmettreCoupe(_pOpaque, _cOpaque, 0.36f, 0.26f, 0.16f, null, b0, h1, h0);
+        }
+
+        // feuillage : sphère à 8 méridiens et 5 parallèles
+        const int lon = 8, lat = 5;
+        XYZ Pt(int i, int j)
+        {
+            double phi = Math.PI * j / lat - Math.PI / 2;      // -90° à +90°
+            double th = 2 * Math.PI * i / lon;
+            return cF + new XYZ(Math.Cos(phi) * Math.Cos(th) * rFeuille, Math.Cos(phi) * Math.Sin(th) * rFeuille, Math.Sin(phi) * rFeuille * 0.9);
+        }
+        for (int j = 0; j < lat; j++)
+            for (int i = 0; i < lon; i++)
+            {
+                XYZ p00 = Pt(i, j), p10 = Pt(i + 1, j), p01 = Pt(i, j + 1), p11 = Pt(i + 1, j + 1);
+                n += EmettreCoupe(_pOpaque, _cOpaque, 0.27f, 0.46f, 0.20f, null, p00, p10, p11);
+                n += EmettreCoupe(_pOpaque, _cOpaque, 0.27f, 0.46f, 0.20f, null, p00, p11, p01);
+            }
+        return n;
+    }
+
+    private void Annoncer(int pct, string texte)
+    {
+        pct = Math.Clamp(pct, 0, 100);
+        if (pct == _dernierPct && Progres != null && texte.Length == 0) return;
+        _dernierPct = pct;
+        try { Progres?.Invoke(pct, texte); } catch { }
+    }
+
+    // Estimation du nombre d'éléments à lire : ceux des maquettes qui touchent la boîte de coupe (sert au pourcentage)
+    private int EstimerElements(View3D vue, List<(Document doc, Transform tr, int index)> liens)
+    {
+        int total = 0;
+        try
+        {
+            BoundingBoxXYZ b = vue.GetSectionBox();
+            var coins = new List<XYZ>();
+            foreach (double x in new[] { b.Min.X, b.Max.X })
+                foreach (double y in new[] { b.Min.Y, b.Max.Y })
+                    foreach (double z in new[] { b.Min.Z, b.Max.Z })
+                        coins.Add(b.Transform.OfPoint(new XYZ(x, y, z)));
+            total += CompterDansBoite(_doc, coins, Transform.Identity);
+            foreach (var l in liens) total += CompterDansBoite(l.doc, coins, l.tr.Inverse);
+        }
+        catch { }
+        return total;
+    }
+
+    private static int CompterDansBoite(Document d, List<XYZ> coinsHote, Transform versDoc)
+    {
+        try
+        {
+            var pts = coinsHote.Select(c => versDoc.OfPoint(c)).ToList();
+            var contour = new Outline(
+                new XYZ(pts.Min(p => p.X), pts.Min(p => p.Y), pts.Min(p => p.Z)),
+                new XYZ(pts.Max(p => p.X), pts.Max(p => p.Y), pts.Max(p => p.Z)));
+            return new FilteredElementCollector(d).WhereElementIsNotElementType().WhereElementIsViewIndependent()
+                .WherePasses(new BoundingBoxIntersectsFilter(contour)).GetElementCount();
+        }
+        catch { return 0; }
+    }
+
+    // ── Méthode « exporteur de Revit » ──
+    // Revit « dessine » la vue 3D lui-même et nous envoie ce qu'il montre : visibilité, sous-catégories cachées, phases,
+    // filtres, réglages d'affichage des liens. Les portes animées sont lues à part (il faut leur charnière).
+    private void ExporterParRevit(View3D vue, Options options)
+    {
+        Document hote = _doc;
+
+        // Les liens cochés dans le menu (document + position) : les autres liens sont ignorés
+        var liens = new List<(Document doc, Transform tr, int index)>();
+        try
+        {
+            int n = 0;
+            var instances = new FilteredElementCollector(hote).OfClass(typeof(RevitLinkInstance)).Cast<RevitLinkInstance>()
+                                .Where(x => LiensChoisis.Contains(x.Id.Value)).ToList();
+            foreach (RevitLinkInstance inst in instances)
+            {
+                Document? d = null;
+                try { d = inst.GetLinkDocument(); } catch { }
+                if (d != null) liens.Add((d, inst.GetTotalTransform(), ++n));
+            }
+        }
+        catch { }
+
+        // Budget de triangles : un seul bloc partagé entre la maquette et les liens (premier arrivé, premier servi)
+        int budget = MaxTriangles - ReservePortes;
+
+        Annoncer(5, "Counting the elements to read…");
+        _elementsAttendus = EstimerElements(vue, liens);
+        _elementsVus = 0;
+        Annoncer(6, "Reading the Revit model… (the biggest step)");
+
+        var contexte = new ContexteRevit(this, liens, budget);
+        _modePortesSeules = false;
+        _limite = int.MaxValue;               // le budget est géré par le contexte
+        try
+        {
+            using var exporteur = new CustomExporter(hote, contexte) { ShouldStopOnError = false };
+            exporteur.Export(vue);
+        }
+        finally
+        {
+            _doc = hote; _tr = Transform.Identity; _enLien = false; _phaseDocId = _phaseHoteId; _siege = null; _porte = null;
+        }
+        if (_tronque) _coupe = true;
+        _tronque = false;
+        _logMoteur.Add($"Budget partagé : {budget} triangles. Finesse des courbes : {LodRevit}");
+        for (int k = 0; k < contexte.Utilises.Length; k++)
+            _logMoteur.Add($"{(k == 0 ? "Maquette" : "Lien " + k)} : {contexte.Utilises[k]} triangles");
+        _logMoteur.Add($"Arbres dessinés à la place des images RPC : {contexte.NbArbres}");
+        _logMoteur.Add($"Éléments ignorés par le filtre (portes, pièces, espaces, plafond atteint) : {contexte.Ignores}");
+
+        // Les portes animées : lues à l'ancienne (maquette puis liens cochés)
+        Annoncer(58, "Reading the doors…");
+        try
+        {
+            _limite = MaxTriangles;
+            _modePortesSeules = true;
+            TraiterElements(new FilteredElementCollector(hote, vue.Id).WhereElementIsNotElementType(), options, false);
+            if (_tronque) _coupe = true;
+            ExporterLiens(vue);
+        }
+        catch (Exception ex) { _logMoteur.Add("Portes : erreur " + ex.Message); }
+        finally { _modePortesSeules = false; _doc = hote; _tr = Transform.Identity; _enLien = false; _porte = null; _siege = null; }
+    }
+
+    // Le « contexte » reçoit de Revit, dans l'ordre, les éléments, les instances (familles), les liens, les matériaux et les triangles
+    private sealed class ContexteRevit : IExportContext
+    {
+        private readonly ExporteurScene _e;
+        private readonly List<(Document doc, Transform tr, int index)> _liens;
+        private readonly int _budget;
+        public readonly int[] Utilises;
+        public int Ignores;
+        public int NbArbres;
+
+        private readonly Stack<Transform> _pile = new();        // position cumulée (liens + familles imbriquées)
+        private readonly Stack<Transform> _pileLien = new();    // position du lien seulement (pour retrouver un siège)
+        private readonly Stack<Document> _pileDoc = new();
+        private readonly Stack<int> _pileSource = new();        // 0 = maquette, 1..n = lien coché n
+        private readonly Stack<bool> _pileIgnore = new();
+        private readonly Stack<(Element? el, int debut)> _pileElement = new();
+        private float _r = 0.75f, _g = 0.75f, _b = 0.75f;
+        private bool _verre;
+        private bool _annule;
+
+        public ContexteRevit(ExporteurScene e, List<(Document doc, Transform tr, int index)> liens, int budget)
+        {
+            _e = e; _liens = liens; _budget = budget;
+            Utilises = new int[liens.Count + 1];
+        }
+
+        public bool Start()
+        {
+            _pile.Push(Transform.Identity);
+            _pileLien.Push(Transform.Identity);
+            _pileDoc.Push(_e._doc);
+            _pileSource.Push(0);
+            return true;
+        }
+
+        public void Finish() { }
+
+        public bool IsCanceled() => _annule;
+
+        public RenderNodeAction OnViewBegin(ViewNode node)
+        {
+            try { node.LevelOfDetail = LodRevit; } catch { }
+            return RenderNodeAction.Proceed;
+        }
+
+        public void OnViewEnd(ElementId elementId) { }
+
+        public RenderNodeAction OnElementBegin(ElementId elementId)
+        {
+            Document doc = _pileDoc.Peek();
+            int src = _pileSource.Peek();
+            Element? el = null;
+            try { el = doc.GetElement(elementId); } catch { }
+
+            bool ignore = false;
+            if (_e._total >= _budget)
+            {
+                ignore = true; _e._tronque = true;       // budget atteint
+            }
+            else if (el?.Category != null)
+            {
+                BuiltInCategory bic = el.Category.BuiltInCategory;
+                if (bic == BuiltInCategory.OST_RvtLinks) ignore = false;          // l'instance de lien : son contenu arrive par OnLinkBegin
+                else if (el.Category.CategoryType != CategoryType.Model) ignore = true;
+                else if (bic == BuiltInCategory.OST_Rooms || bic == BuiltInCategory.OST_MEPSpaces ||
+                         bic == BuiltInCategory.OST_Areas || bic == BuiltInCategory.OST_HVAC_Zones) ignore = true;     // volumes de calcul, pas de vrais objets
+                else if (bic == BuiltInCategory.OST_Doors) ignore = true;        // les portes sont lues à part (charnière)
+                else if (bic == BuiltInCategory.OST_CurtainWallPanels && el is FamilyInstance pm && NomIndiquePorte(pm)) ignore = true;
+            }
+
+            if (ignore) Ignores++;
+            else if (el != null)
+            {
+                BuiltInCategory bic = el.Category?.BuiltInCategory ?? BuiltInCategory.INVALID;
+                _e._porte = null;
+                _e._siege = _e.CreerSiege(el, bic);
+                _e._elementAContribue = false;
+                _e._elementEstLuminaire = bic == BuiltInCategory.OST_LightingFixtures;
+            }
+
+            _pileIgnore.Push(ignore);
+            _pileElement.Push((el, _e._total));
+            return ignore ? RenderNodeAction.Skip : RenderNodeAction.Proceed;
+        }
+
+        public void OnElementEnd(ElementId elementId)
+        {
+            bool ignore = _pileIgnore.Count > 0 && _pileIgnore.Pop();
+            Element? el = null;
+            int debut = _e._total;
+            if (_pileElement.Count > 0) (el, debut) = _pileElement.Pop();
+            if (ignore) return;
+
+            _e._elementsVus++;
+            if (_e._elementsVus % 150 == 0)
+            {
+                // pourcentage de l'étape « lecture de Revit » : de 6 % à 57 % de la barre (jamais 100 % tant que ce n'est pas fini)
+                double ratio = _e._elementsAttendus > 0 ? Math.Min(0.98, (double)_e._elementsVus / _e._elementsAttendus) : 0;
+                _e.Annoncer(6 + (int)(51 * ratio), "Reading the Revit model… " + _e._elementsVus + " elements" +
+                    (_e._elementsAttendus > 0 ? " of about " + _e._elementsAttendus : ""));
+            }
+            if (_e._elementAContribue) _e._nbElements++;
+            if (_e._siege != null) { _e.FinaliserSiege(_e._siege); _e._siege = null; }
+#if DEBUG
+            if (el != null && _e._total - debut > 0) _e.NoterGrosElement(el, _e._total - debut);
+#endif
+            // le budget est épuisé : on arrête
+            if (_e._total >= _budget) { _annule = true; _e._tronque = true; }
+        }
+
+        public RenderNodeAction OnInstanceBegin(InstanceNode node)
+        {
+            _pile.Push(_pile.Peek().Multiply(node.GetTransform()));
+            return RenderNodeAction.Proceed;
+        }
+
+        public void OnInstanceEnd(InstanceNode node) => _pile.Pop();
+
+        public RenderNodeAction OnLinkBegin(LinkNode node)
+        {
+            Transform tl = _pile.Peek().Multiply(node.GetTransform());
+            Document docLien = node.GetDocument();
+            int idx = TrouverLien(docLien, tl);
+
+            _pile.Push(tl);
+            _pileLien.Push(tl);
+            _pileDoc.Push(docLien);
+            _pileSource.Push(idx < 0 ? 0 : idx);
+            _e._doc = docLien; _e._tr = tl; _e._enLien = true;
+            _e._phaseDocId = _e.TrouverPhaseParNom(docLien);
+            return idx < 0 ? RenderNodeAction.Skip : RenderNodeAction.Proceed;      // lien non coché dans le menu : ignoré
+        }
+
+        public void OnLinkEnd(LinkNode node)
+        {
+            _pile.Pop(); _pileLien.Pop(); _pileDoc.Pop(); _pileSource.Pop();
+            _e._doc = _pileDoc.Peek(); _e._tr = _pileLien.Peek(); _e._enLien = _pileDoc.Count > 1;
+            _e._phaseDocId = _pileDoc.Count > 1 ? _e.TrouverPhaseParNom(_e._doc) : _e._phaseHoteId;
+        }
+
+        // Quel lien coché correspond à ce lien ? (même document, position la plus proche)
+        private int TrouverLien(Document docNode, Transform tl)
+        {
+            int meilleur = -1; double distMin = double.MaxValue;
+            foreach (var (doc, tr, index) in _liens)
+            {
+                if (doc.Title != docNode.Title) continue;
+                double d = (tr.Origin - tl.Origin).GetLength();
+                if (d < distMin) { distMin = d; meilleur = index; }
+            }
+            return meilleur;
+        }
+
+        public RenderNodeAction OnFaceBegin(FaceNode node) => RenderNodeAction.Proceed;
+        public void OnFaceEnd(FaceNode node) { }
+        // Les arbres de Revit sont des images (RPC) : pas de triangles. On dessine à la place un arbre simple
+        // (tronc + feuillage) à leur position et à leur taille.
+        public void OnRPC(RPCNode node)
+        {
+            if (_pileIgnore.Count == 0 || _pileIgnore.Peek() || _pileElement.Count == 0) return;
+            Element? el = _pileElement.Peek().el;
+            if (el?.Category == null || el.Category.BuiltInCategory != BuiltInCategory.OST_Planting) return;
+            if (_e._total >= _budget) { _e._tronque = true; return; }
+
+            XYZ pied; double haut = 0, large = 0;
+            BoundingBoxXYZ? bb = null;
+            try { bb = el.get_BoundingBox(null); } catch { }
+            if (bb != null)
+            {
+                Transform tl = _pileLien.Peek();
+                XYZ centre = bb.Transform.OfPoint((bb.Min + bb.Max) * 0.5);
+                XYZ bas = bb.Transform.OfPoint(new XYZ(bb.Min.X, bb.Min.Y, bb.Min.Z));
+                pied = tl.OfPoint(new XYZ(centre.X, centre.Y, Math.Min(bas.Z, centre.Z)));
+                haut = Math.Abs(bb.Max.Z - bb.Min.Z);
+                large = Math.Max(Math.Abs(bb.Max.X - bb.Min.X), Math.Abs(bb.Max.Y - bb.Min.Y));
+            }
+            else pied = _pile.Peek().Origin;
+            if (haut < 3) haut = 25;                       // pieds : environ 7,5 m si Revit ne donne pas de taille
+            if (large < 2) large = haut * 0.6;
+
+            int src = _pileSource.Peek();
+            Utilises[src] += _e.DessinerArbre(pied, haut, large);
+            NbArbres++;
+        }
+        public void OnLight(LightNode node) { }
+
+        public void OnMaterial(MaterialNode node)
+        {
+            Color? col = node.Color;
+            if (col != null && col.IsValid) { _r = col.Red / 255f; _g = col.Green / 255f; _b = col.Blue / 255f; }
+            else { _r = 0.75f; _g = 0.75f; _b = 0.75f; }
+            _verre = node.Transparency >= 0.3;       // même seuil que l'ancienne méthode (30 %)
+        }
+
+        public void OnPolymesh(PolymeshTopology node)
+        {
+            if (_pileIgnore.Count > 0 && _pileIgnore.Peek()) return;
+            int src = _pileSource.Peek();
+            if (_e._total >= _budget) { _e._tronque = true; return; }
+
+            IList<XYZ> pts = node.GetPoints();
+            Transform t = _pile.Peek();
+            bool miroir = t.Determinant < 0;                   // une famille inversée retourne l'ordre des triangles
+            var w = new XYZ[pts.Count];
+            for (int i = 0; i < w.Length; i++) w[i] = t.OfPoint(pts[i]);
+
+            List<float> p = _verre ? _e._pVerre : _e._pOpaque;
+            List<float> c = _verre ? _e._cVerre : _e._cOpaque;
+            foreach (PolymeshFacet f in node.GetFacets())
+            {
+                if (_e._total >= _budget) { _e._tronque = true; break; }
+                XYZ a = w[f.V1];
+                XYZ b2 = w[miroir ? f.V3 : f.V2];
+                XYZ c2 = w[miroir ? f.V2 : f.V3];
+                Utilises[src] += _e.EmettreCoupe(p, c, _r, _g, _b, null, a, b2, c2);
+            }
+        }
     }
 
     // Parcourt des éléments (de la maquette ou d'un lien) et les ajoute à la scène
     private void TraiterElements(FilteredElementCollector collecteur, Options options, bool dansLien)
     {
+        _enLien = dansLien;
         foreach (Element el in collecteur)
         {
             if (_tronque) break;
             if (el.Category == null || el.Category.CategoryType != CategoryType.Model) continue;
+            // Pièces, espaces, aires et zones : des volumes de calcul, pas de vrais objets (ils formeraient des blocs pleins dans le jeu).
+            // Les noms des pièces sont lus à part (CollecterPieces).
+            BuiltInCategory catVolume = el.Category.BuiltInCategory;
+            if (catVolume == BuiltInCategory.OST_Rooms || catVolume == BuiltInCategory.OST_MEPSpaces ||
+                catVolume == BuiltInCategory.OST_Areas || catVolume == BuiltInCategory.OST_HVAC_Zones) continue;
+            if (_modePortesSeules)
+            {
+                // Avec l'exporteur de Revit, on ne lit ici que les portes (leur charnière et leur feuille mobile)
+                bool candidate = catVolume == BuiltInCategory.OST_Doors ||
+                                 (catVolume == BuiltInCategory.OST_CurtainWallPanels && el is FamilyInstance pf && NomIndiquePorte(pf));
+                if (!candidate) continue;
+            }
             if (dansLien && !ElementDuLienVisible(el)) continue;
+            if (!PhaseVisible(el)) continue;
             if (!dansLien && !DansBoiteDeCoupe(el)) continue;
 
             GeometryElement? geo = el.get_Geometry(options);
@@ -244,31 +709,15 @@ public class ExporteurScene
             if (_porte != null) _log.Add($"--- {(porteMurRideau ? "Porte de mur-rideau" : "Porte")} {el.Name} (id {el.Id}) ---");
 
             // Les sièges : chaises, sofas, bancs... (mobilier dont le nom l'indique)
-            _siege = null;
-            if ((cat == BuiltInCategory.OST_Furniture || cat == BuiltInCategory.OST_FurnitureSystems) && el is FamilyInstance fs)
-            {
-                string nomMeuble = (fs.Symbol?.Family?.Name ?? "") + " | " + (fs.Symbol?.Name ?? "");
-                bool estSiege = NomIndiqueSiege(nomMeuble);
-                _logMobilier.Add((estSiege ? "[SIEGE] " : "        ") + nomMeuble);
-                if (estSiege)
-                {
-                    Transform? ts = fs.GetTransform();
-                    XYZ? o = (fs.Location as LocationPoint)?.Point ?? ts?.Origin;
-                    XYZ? av = fs.FacingOrientation;
-                    if ((av == null || av.GetLength() < 0.5) && ts != null) av = ts.BasisY;
-                    if (o != null && av != null)
-                    {
-                        o = _tr.OfPoint(o);
-                        av = _tr.OfVector(av);
-                        av = new XYZ(av.X, av.Y, 0);
-                        if (av.GetLength() > 0.1) _siege = new SiegeExport { Origine = o, Av = av.Normalize(), Nom = nomMeuble };
-                    }
-                }
-            }
+            _siege = CreerSiege(el, cat);
 
             _elementAContribue = false;
             _elementEstLuminaire = cat == BuiltInCategory.OST_LightingFixtures;
+            int triAvant = _total;
             Parcourir(geo);
+#if DEBUG
+            if (_total - triAvant > 0) NoterGrosElement(el, _total - triAvant);
+#endif
             if (_elementAContribue) _nbElements++;
             if (_siege != null) { FinaliserSiege(_siege); _siege = null; }
 
@@ -276,6 +725,30 @@ public class ExporteurScene
                 _portes.Add(_porte);
             _porte = null;
         }
+    }
+
+    // Un siège (chaise, sofa, banc...) se reconnaît à son nom de famille ou de type : on prépare son suivi (taille, devant)
+    private SiegeExport? CreerSiege(Element el, BuiltInCategory cat)
+    {
+        if (cat != BuiltInCategory.OST_Furniture && cat != BuiltInCategory.OST_FurnitureSystems) return null;
+        if (el is not FamilyInstance fs) return null;
+
+        string nomMeuble = (fs.Symbol?.Family?.Name ?? "") + " | " + (fs.Symbol?.Name ?? "");
+        bool estSiege = NomIndiqueSiege(nomMeuble);
+        _logMobilier.Add((estSiege ? "[SIEGE] " : "        ") + nomMeuble);
+        if (!estSiege) return null;
+
+        Transform? ts = fs.GetTransform();
+        XYZ? o = (fs.Location as LocationPoint)?.Point ?? ts?.Origin;
+        XYZ? av = fs.FacingOrientation;
+        if ((av == null || av.GetLength() < 0.5) && ts != null) av = ts.BasisY;
+        if (o == null || av == null) return null;
+
+        o = _tr.OfPoint(o);
+        av = _tr.OfVector(av);
+        av = new XYZ(av.X, av.Y, 0);
+        if (av.GetLength() <= 0.1) return null;
+        return new SiegeExport { Origine = o, Av = av.Normalize(), Nom = nomMeuble };
     }
 
     // ── Liens Revit ──
@@ -311,6 +784,8 @@ public class ExporteurScene
             {
                 _doc = docLien;
                 _tr = lien.GetTotalTransform();
+                _phaseDocId = TrouverPhaseParNom(docLien);
+                journal.Add($"{lien.Name} : phase de la vue « {_phaseVueNom} », {(_filtrePhase == null ? "aucun filtre de phase" : "filtre « " + _filtrePhase.Name + " »")}, {(_phaseDocId.Value > 0 ? "phase trouvée dans le lien" : "phase absente du lien : tout est gardé")}");
                 var options = new Options { ComputeReferences = false, DetailLevel = niveau };
                 TraiterElements(new FilteredElementCollector(docLien).WhereElementIsNotElementType(), options, true);
                 CollecterPieces();
@@ -318,7 +793,7 @@ public class ExporteurScene
                 journal.Add($"{lien.Name} : {_nbElements - elementsAvant} éléments, {_total - avant} triangles{(_tronque ? " (COUPÉ : limite atteinte)" : "")}");
             }
             catch (Exception e) { journal.Add($"{lien.Name} : erreur {e.Message}"); }
-            finally { _doc = hote; _tr = Transform.Identity; _porte = null; _siege = null; }
+            finally { _doc = hote; _tr = Transform.Identity; _porte = null; _siege = null; _phaseDocId = _phaseHoteId; }
         }
 
 #if DEBUG
@@ -336,6 +811,64 @@ public class ExporteurScene
         if (CategorieCachee(cat)) return false;
         return DansBoiteDeCoupe(el);
     }
+
+    // Phase du document (maquette ou lien) qui porte le même nom que la phase de la vue
+    private ElementId TrouverPhaseParNom(Document doc)
+    {
+        if (_phaseVueNom.Length == 0) return ElementId.InvalidElementId;
+        try
+        {
+            foreach (Element e in new FilteredElementCollector(doc).OfClass(typeof(Phase)))
+                if (e is Phase ph && ph.Name == _phaseVueNom) return ph.Id;
+        }
+        catch { }
+        return ElementId.InvalidElementId;
+    }
+
+    // Comme dans Revit : l'état de l'élément dans la phase de la vue, puis ce que le filtre de phase en fait (caché, tel quel, remplacé)
+    private bool PhaseVisible(Element el)
+    {
+        if (_filtrePhase == null || _phaseDocId.Value <= 0) return true;
+        try
+        {
+            ElementOnPhaseStatus etat = el.GetPhaseStatus(_phaseDocId);
+            if (etat == ElementOnPhaseStatus.None) return true;
+            return _filtrePhase.GetPhaseStatusPresentation(etat) != PhaseStatusPresentation.DontShow;
+        }
+        catch { return true; }
+    }
+
+#if DEBUG
+    // Mise au point : décrit un gros élément (id, catégorie, phase, option de conception, sous-projet, position) pour le retrouver dans Revit
+    private void NoterGrosElement(Element el, int triangles)
+    {
+        string nom = "", phaseCree = "", etat = "?", option = "", sousProjet = "", pos = "";
+        double vol = 0, dx = 0, dy = 0, dz = 0;
+        try { nom = el.Name; } catch { }
+        try { phaseCree = (_doc.GetElement(el.CreatedPhaseId) as Phase)?.Name ?? ""; } catch { }
+        try { if (_phaseDocId.Value > 0) etat = el.GetPhaseStatus(_phaseDocId).ToString(); } catch { }
+        try { option = el.DesignOption?.Name ?? ""; } catch { }
+        try { if (_doc.IsWorkshared) sousProjet = _doc.GetWorksetTable().GetWorkset(el.WorksetId)?.Name ?? ""; } catch { }
+        try
+        {
+            BoundingBoxXYZ? bb = el.get_BoundingBox(null);
+            if (bb != null)
+            {
+                XYZ a = _tr.OfPoint(bb.Min), b = _tr.OfPoint(bb.Max);
+                dx = Math.Abs(b.X - a.X) * PiedsEnMetres; dy = Math.Abs(b.Y - a.Y) * PiedsEnMetres; dz = Math.Abs(b.Z - a.Z) * PiedsEnMetres;
+                vol = dx * dy * dz;
+                pos = $"({a.X * PiedsEnMetres:0},{a.Y * PiedsEnMetres:0},{a.Z * PiedsEnMetres:0}) -> ({b.X * PiedsEnMetres:0},{b.Y * PiedsEnMetres:0},{b.Z * PiedsEnMetres:0}) m, taille {dx:0.#} x {dy:0.#} x {dz:0.#} m";
+            }
+        }
+        catch { }
+        string cat = el.Category?.Name ?? "";
+        string source = _doc.Title + (_enLien ? " [lien]" : " [maquette]");
+        string cle = source + " | " + cat;
+        _parCategorie[cle] = _parCategorie.TryGetValue(cle, out var anc) ? (anc.n + 1, anc.tri + triangles) : (1, triangles);
+        _gros.Add((source, triangles, vol,
+            $"{vol,9:0.#} m3 | {triangles,6} tri | id {el.Id.Value} | {cat} | {nom} | créé: {phaseCree} | état dans la vue: {etat} | option: {option} | sous-projet: {sousProjet} | {pos}"));
+    }
+#endif
 
     private bool CategorieCachee(Category cat)
     {
@@ -446,9 +979,28 @@ public class ExporteurScene
         return motsLumiere.Any(k => n.Contains(k));
     }
 
+    // Volumes qui ne sont pas de vrais objets : dégagements (clearance), zones de battement de porte, ou sous-catégorie cachée dans la vue
+    private bool SousCategorieIgnoree(Solid solide)
+    {
+        Category? cat = (_doc.GetElement(solide.GraphicsStyleId) as GraphicsStyle)?.GraphicsStyleCategory;
+        if (cat == null) return false;
+        string nom = cat.Name ?? "";
+        string n = nom.ToLowerInvariant();
+
+        string[] motsIgnores = { "clearance", "dégagement", "degagement", "swing", "battement", "open position", "position ouverte", "door opening", "ouverture de porte" };
+        bool ignore = motsIgnores.Any(k => n.Contains(k));
+
+        // Sous-catégorie cachée dans la vue (seulement pour la maquette : les identifiants d'un lien ne sont pas ceux de la maquette)
+        if (!ignore && !_enLien && cat.Parent != null) ignore = CategorieCachee(cat);
+
+        if (ignore) _logIgnores.Add((_enLien ? "[lien] " : "") + nom);
+        return ignore;
+    }
+
     private void AjouterSolide(Solid solide)
     {
         if (EstSourceLumineuse(solide)) return;
+        if (SousCategorieIgnoree(solide)) return;
         PorteExport? porte = (_porte != null && EstFeuille(solide, _porte)) ? _porte : null;
 
         foreach (Face face in solide.Faces)
@@ -483,35 +1035,43 @@ public class ExporteurScene
             XYZ v0 = _tr.OfPoint(tri.get_Vertex(0));
             XYZ v1 = _tr.OfPoint(tri.get_Vertex(1));
             XYZ v2 = _tr.OfPoint(tri.get_Vertex(2));
-
-            if (!_boiteActive)
-            {
-                EmettreTriangle(p, c, r, g, b, porte, v0, v1, v2);
-                continue;
-            }
-
-            // Boîte de coupe : le triangle est gardé, coupé ou jeté selon sa position (comme dans Revit)
-            XYZ q0 = _boiteInv.OfPoint(v0), q1 = _boiteInv.OfPoint(v1), q2 = _boiteInv.OfPoint(v2);
-            if (DehorsMemeCote(q0, q1, q2)) continue;
-            if (Dedans(q0) && Dedans(q1) && Dedans(q2))
-            {
-                EmettreTriangle(p, c, r, g, b, porte, v0, v1, v2);
-                continue;
-            }
-
-            var poly = new List<(XYZ w, XYZ q)> { (v0, q0), (v1, q1), (v2, q2) };
-            for (int axe = 0; axe < 3 && poly.Count >= 3; axe++)
-            {
-                poly = CouperPlan(poly, axe, Coord(_boiteMin, axe), true);
-                if (poly.Count >= 3) poly = CouperPlan(poly, axe, Coord(_boiteMax, axe), false);
-            }
-            // le polygone coupé est redécoupé en triangles (éventail)
-            for (int k = 1; k + 1 < poly.Count; k++)
-            {
-                if (_total >= _limite) { _tronque = true; return; }
-                EmettreTriangle(p, c, r, g, b, porte, poly[0].w, poly[k].w, poly[k + 1].w);
-            }
+            EmettreCoupe(p, c, r, g, b, porte, v0, v1, v2);
         }
+    }
+
+    // Écrit un triangle dans la scène, en le découpant par la boîte de coupe si la vue en a une (comme dans Revit).
+    // Retourne le nombre de triangles écrits (0 si le triangle est entièrement dehors).
+    private int EmettreCoupe(List<float> p, List<float> c, float r, float g, float b, PorteExport? porte, XYZ v0, XYZ v1, XYZ v2)
+    {
+        if (!_boiteActive)
+        {
+            EmettreTriangle(p, c, r, g, b, porte, v0, v1, v2);
+            return 1;
+        }
+
+        XYZ q0 = _boiteInv.OfPoint(v0), q1 = _boiteInv.OfPoint(v1), q2 = _boiteInv.OfPoint(v2);
+        if (DehorsMemeCote(q0, q1, q2)) return 0;
+        if (Dedans(q0) && Dedans(q1) && Dedans(q2))
+        {
+            EmettreTriangle(p, c, r, g, b, porte, v0, v1, v2);
+            return 1;
+        }
+
+        var poly = new List<(XYZ w, XYZ q)> { (v0, q0), (v1, q1), (v2, q2) };
+        for (int axe = 0; axe < 3 && poly.Count >= 3; axe++)
+        {
+            poly = CouperPlan(poly, axe, Coord(_boiteMin, axe), true);
+            if (poly.Count >= 3) poly = CouperPlan(poly, axe, Coord(_boiteMax, axe), false);
+        }
+        // le polygone coupé est redécoupé en triangles (éventail)
+        int n = 0;
+        for (int k = 1; k + 1 < poly.Count; k++)
+        {
+            if (_total >= _limite) { _tronque = true; break; }
+            EmettreTriangle(p, c, r, g, b, porte, poly[0].w, poly[k].w, poly[k + 1].w);
+            n++;
+        }
+        return n;
     }
 
     // Écrit un triangle (3 points déjà dans le repère de la maquette)
@@ -590,6 +1150,7 @@ public class ExporteurScene
             {
                 if (el is not Autodesk.Revit.DB.Architecture.Room room || room.Area <= 0) continue;
                 if (!DansBoiteDeCoupe(room)) continue;
+                if (!PhaseVisible(room)) continue;
                 BoundingBoxXYZ? bb = room.get_BoundingBox(null);
                 var boucles = room.GetBoundarySegments(new SpatialElementBoundaryOptions());
                 if (bb == null || boucles == null || boucles.Count == 0) continue;
@@ -711,16 +1272,28 @@ public class ExporteurScene
     }
 
     // ── JSON : { opaque:{p,c}, verre:{p,c}, portes:[...], stats:{...} } ──
+    // Fichier de la scène : [taille du texte (4 octets)] [petit JSON : portes, sièges, pièces, stats]
+    // [remplissage à 4 octets] puis les nombres décimaux bruts (float32) : positions et couleurs, opaque puis verre.
+    // Beaucoup plus léger et rapide à lire qu'un gros JSON de plusieurs millions de triangles.
+    private byte[] ConstruireBinaire()
+    {
+        byte[] meta = Encoding.UTF8.GetBytes(ConstruireJson());
+        using var ms = new MemoryStream(meta.Length + (_pOpaque.Count + _cOpaque.Count + _pVerre.Count + _cVerre.Count) * 4 + 16);
+        var bw = new BinaryWriter(ms);
+        bw.Write((uint)meta.Length);
+        bw.Write(meta);
+        while (ms.Length % 4 != 0) bw.Write((byte)0);
+        foreach (List<float> liste in new[] { _pOpaque, _cOpaque, _pVerre, _cVerre })
+            bw.Write(System.Runtime.InteropServices.MemoryMarshal.AsBytes(System.Runtime.InteropServices.CollectionsMarshal.AsSpan(liste)));
+        bw.Flush();
+        return ms.ToArray();
+    }
+
     private string ConstruireJson()
     {
-        var sb = new StringBuilder(_pOpaque.Count * 8);
-        sb.Append("{\"opaque\":{");
-        EcrireListe(sb, "p", _pOpaque, "0.###"); sb.Append(',');
-        EcrireListe(sb, "c", _cOpaque, "0.##");
-        sb.Append("},\"verre\":{");
-        EcrireListe(sb, "p", _pVerre, "0.###"); sb.Append(',');
-        EcrireListe(sb, "c", _cVerre, "0.##");
-        sb.Append("},\"portes\":[");
+        var sb = new StringBuilder(4096);
+        sb.Append("{\"nOpaque\":").Append(_pOpaque.Count / 9).Append(",\"nVerre\":").Append(_pVerre.Count / 9);
+        sb.Append(",\"portes\":[");
         for (int i = 0; i < _portes.Count; i++)
         {
             PorteExport d = _portes[i];
@@ -865,7 +1438,7 @@ public class FenetreVisite3D : Window
     // La maquette ne reste pas sur le disque : on efface la scène exportée et la liste des vues/liens
     private void EffacerCopiesDuModele()
     {
-        foreach (string nom in new[] { "scene.json", "menu_data.json" })
+        foreach (string nom in new[] { "scene.bin", "scene.json", "menu_data.json" })
         {
             try { File.Delete(Path.Combine(_dossier, nom)); } catch { }
         }
@@ -924,6 +1497,18 @@ public class FenetreVisite3D : Window
                 foreach (var x in tab.EnumerateArray())
                     if (x.ValueKind == System.Text.Json.JsonValueKind.Number) liensCoches.Add(x.GetInt64());
 
+            // L'avancement va au menu ; on force ensuite la fenêtre à se redessiner (Revit est occupé à exporter dans ce même fil)
+            _lecteur.Progres = (pct, texte) =>
+            {
+                try
+                {
+                    _web.CoreWebView2.PostWebMessageAsString("progress:" + pct + "|" + texte);
+                    Dispatcher.Invoke(System.Windows.Threading.DispatcherPriority.Background, new Action(() => { }));
+                }
+                catch { }
+            };
+            _lecteur.Progres?.Invoke(1, "Starting…");
+
             _lecteur.Doc = _doc;
             _lecteur.IdVue = idVue;
             _lecteur.Liens = liensCoches;
@@ -937,7 +1522,7 @@ public class FenetreVisite3D : Window
                         _web.CoreWebView2.PostWebMessageAsString("No geometry was found in this view. Pick another 3D view.");
                         return;
                     }
-                    File.WriteAllText(Path.Combine(_dossier, "scene.json"), res.Json);
+                    File.WriteAllBytes(Path.Combine(_dossier, "scene.bin"), res.Donnees);
                     // Le jeu s'affiche dans sa propre page (créée au premier lancement), le menu reste chargé derrière
                     _jeu.Visibility = System.Windows.Visibility.Visible;
                     _web.Visibility = System.Windows.Visibility.Collapsed;

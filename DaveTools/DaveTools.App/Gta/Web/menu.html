@@ -83,6 +83,18 @@
     #lancer:hover { transform: translateY(-2px); box-shadow: 0 7px 0 #8a3f12, 0 0 32px #ff9a3c99; }
     #lancer:active { transform: translateY(3px); box-shadow: 0 2px 0 #8a3f12; }
     #lancer.occupe { pointer-events: none; opacity: .7; }
+    /* Écran de chargement : bloque tout le menu pendant la lecture de Revit */
+    #chargement { position: fixed; inset: 0; z-index: 9999; display: none; align-items: center; justify-content: center; background: rgba(20,10,5,.88); }
+    #chargement.actif { display: flex; }
+    #chargement .boite { width: min(680px, 86vw); text-align: center; }
+    #chargement h3 { margin: 0 0 18px; font: italic 900 30px 'Arial Black', Impact, sans-serif; letter-spacing: 4px; text-transform: uppercase; color: #fff3cf; -webkit-text-stroke: 4px #2a1408; paint-order: stroke fill; text-shadow: 0 0 16px #ff9a3c; }
+    #chargement .piste { height: 26px; border: 4px solid #1a0f08; border-radius: 4px; background: #2d1a0d; overflow: hidden; position: relative; box-shadow: 0 0 20px #ff9a3c44; }
+    #chargement .remplie { height: 100%; width: 0%; background: linear-gradient(#ffd28a, #ff9a3c); transition: width .25s; position: relative; overflow: hidden; }
+    #chargement .remplie::after { content: ''; position: absolute; top: 0; bottom: 0; width: 60px; background: linear-gradient(90deg, transparent, #fff8, transparent); animation: reflet 1.3s linear infinite; }
+    @keyframes reflet { from { transform: translateX(-80px); } to { transform: translateX(760px); } }
+    #chargement .pct { margin-top: 12px; font: 900 22px 'Arial Black', sans-serif; color: #7ed957; }
+    #chargement .etape-txt { margin-top: 6px; font-size: 16px; color: #ffd28a; min-height: 22px; }
+    #chargement .note-c { margin-top: 18px; font-size: 13px; color: #d9b98a; }
     #etat { min-height: 22px; font-size: 14px; color: #ffd28a; }
     #etat.erreur { color: #ff9a8a; }
 
@@ -96,6 +108,15 @@
 <script type="importmap">{"imports":{"three":"./lib/three/three.module.js","three/addons/":"./lib/three/addons/"}}</script>
 </head>
 <body>
+<div id="chargement">
+  <div class="boite">
+    <h3>Building your city</h3>
+    <div class="piste"><div class="remplie" id="chg-barre"></div></div>
+    <div class="pct" id="chg-pct">0 %</div>
+    <div class="etape-txt" id="chg-texte">Starting…</div>
+    <div class="note-c">Revit is working: the menu is locked until the model is loaded. Please wait, nothing is frozen.</div>
+  </div>
+</div>
 <div id="fond"></div>
 <svg id="ville" preserveAspectRatio="none" viewBox="0 0 1200 300"></svg>
 <div id="voile"></div>
@@ -258,11 +279,23 @@ async function chargerVues() {
         const e = document.createElement('label');
         e.className = 'lien' + (l.charge ? '' : ' off');
         const c = document.createElement('input');
-        c.type = 'checkbox'; c.value = l.id; c.disabled = !l.charge;
+        c.type = 'checkbox'; c.value = l.id; c.disabled = !l.charge; c.dataset.absent = l.charge ? '0' : '1';
         const t = document.createElement('span');
         t.textContent = l.nom + (l.charge ? '' : '  (not loaded)');
         e.append(c, t); zl.append(e);
     }
+    // 4 liens au maximum (en plus de la maquette ouverte) : au-delà, on perd le contrôle
+    const MAX_LIENS = 4;
+    const majLiens = () => {
+        const boites = [...document.querySelectorAll('#liens input')];
+        const n = boites.filter(b => b.checked).length;
+        for (const b of boites) if (!b.checked) b.disabled = b.dataset.absent === '1' || n >= MAX_LIENS;
+        if (boites.length) $('#liens-note').textContent = n >= MAX_LIENS
+            ? 'Maximum ' + MAX_LIENS + ' linked models (plus the open model): beyond that the view gets too heavy to control. Untick one to pick another.'
+            : 'Tick up to ' + MAX_LIENS + ' links to include. The open model is always included.';
+    };
+    zl.addEventListener('change', majLiens);
+    majLiens();
     const sel = $('#vues');
     if (!d.vues.length) { sel.innerHTML = '<option value="">No 3D view found</option>'; return; }
     const actif = d.vues.find(v => v.id === d.actif);
@@ -600,12 +633,32 @@ $('#lancer').addEventListener('click', () => {
     const vue = $('#vues').value;
     if (!vue) { $('#etat').className = 'erreur'; $('#etat').textContent = 'No 3D view available in this project.'; return; }
     $('#lancer').classList.add('occupe');
+    ouvrirChargement();
     $('#etat').className = ''; $('#etat').textContent = 'Building your city… reading the model from Revit (big projects can take a few seconds).';
     // on laisse le temps à la page de s'afficher avant que Revit ne travaille
     setTimeout(() => web ? web.postMessage(JSON.stringify({ action: 'lancer', vue: Number(vue), perso: persoChoisi, liens: [...document.querySelectorAll('#liens input:checked')].map(i => Number(i.value)) })) : ($('#etat').textContent = 'Preview only: open it from Revit to launch.'), 120);
 });
 $('#retour').addEventListener('click', () => web?.postMessage('retour'));
+// ── Écran de chargement : verrouille tout le menu (rien ne peut être changé pendant que Revit lit la vue) ──
+function ouvrirChargement() {
+    $('#chg-barre').style.width = '0%'; $('#chg-pct').textContent = '0 %'; $('#chg-texte').textContent = 'Starting…';
+    $('#chargement').classList.add('actif');
+    $('#page').inert = true;
+    document.activeElement?.blur?.();
+}
+function fermerChargement() {
+    $('#chargement').classList.remove('actif');
+    $('#page').inert = false;
+}
 web?.addEventListener('message', e => {
+    if (typeof e.data === 'string' && e.data.startsWith('progress:')) {      // « progress:42|Reading the Revit model… »
+        const reste = e.data.slice(9), i = reste.indexOf('|');
+        const pct = Math.max(0, Math.min(100, parseInt(reste.slice(0, i), 10) || 0));
+        $('#chg-barre').style.width = pct + '%'; $('#chg-pct').textContent = pct + ' %';
+        if (reste.slice(i + 1)) $('#chg-texte').textContent = reste.slice(i + 1);
+        return;
+    }
+    fermerChargement();
     $('#lancer').classList.remove('occupe');
     if (e.data === 'jeu:oui') {            // on revient d'une partie en cours : on propose de la reprendre
         $('#retour').style.display = 'block'; $('#etat').className = ''; $('#etat').textContent = '';
