@@ -2,7 +2,7 @@
 
 **Promène-toi dans ta maquette Revit comme dans un jeu vidéo.** Un personnage en 3e personne, une ambiance inspirée de GTA, et ta propre maquette BIM comme ville. Tout tourne dans une fenêtre à côté de Revit.
 
-*(Ajoute une capture ou un GIF ici.)*
+![Démo de BIM City](docs/demo.gif)
 
 [English version](README.md)
 

@@ -2,7 +2,7 @@
 
 **Walk through your Revit model like a video game.** A third-person character, a GTA-inspired atmosphere, and your own BIM model as the city. Everything runs in a window next to Revit.
 
-*(Add a screenshot or GIF here.)*
+![BIM City demo](docs/demo.gif)
 
 [Version française](README.fr.md)
 

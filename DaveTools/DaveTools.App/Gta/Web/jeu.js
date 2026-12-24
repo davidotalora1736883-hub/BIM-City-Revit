@@ -613,8 +613,8 @@ async function demarrer() {
     function majInvite() {
         let texte = '';
         if (mode === 'perso' && !mort && relever <= 0) {
-            if (assis) texte = assis.phase === 'leve' ? '' : 'R — se lever';
-            else if (!pompes && !grimpe && !boxe && siegeVise()) texte = 'R — s’asseoir';
+            if (assis) texte = assis.phase === 'leve' ? '' : 'R — stand up';
+            else if (!pompes && !grimpe && !boxe && siegeVise()) texte = 'R — sit down';
         }
         if (texte) { invite.textContent = texte; invite.style.display = 'block'; }
         else invite.style.display = 'none';
