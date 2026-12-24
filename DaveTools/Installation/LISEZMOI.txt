@@ -1,0 +1,56 @@
+BIM CITY - REVIT EDITION  (module DaveTools pour Revit 2025 et 2026)
+====================================================================
+
+Promene-toi dans ta maquette Revit comme dans un jeu video : en 3e personne,
+avec ton personnage, dans une fenetre a cote de Revit.
+
+INSTALLATION (2 minutes)
+------------------------
+1. Decompresse TOUT le zip dans un dossier (clic droit > Extraire tout).
+2. Ferme Revit.
+3. Double-clique sur "Installer.bat". Il installe pour Revit 2025 et/ou 2026,
+   selon ce qu'il trouve. Aucun droit d'administrateur ni internet requis.
+4. Ouvre Revit : onglet "DaveTools" > panneau "Jeux" > bouton "BIM City".
+   Si Revit demande de charger le module, choisis "Toujours charger".
+
+Windows et le composant Microsoft WebView2 sont requis (deja inclus avec
+Windows 11 et Microsoft Edge).
+
+UTILISATION
+-----------
+1. Ouvre une vue 3D de ta maquette et ACTIVE sa boite de coupe (Section Box).
+   C'est obligatoire. Reduis la boite autour de la zone ou tu veux marcher.
+2. Clique sur BIM City, choisis un personnage, coche les liens Revit voulus
+   (4 liens maximum), puis Play.
+3. Double-clique sur une surface pour poser ton personnage dans la maquette.
+
+LIMITES
+-------
+- La boite de coupe est obligatoire.
+- La vue doit contenir 10 millions de triangles ou moins. Si elle est refusee :
+  boite de coupe plus petite, moins de liens, ou niveau de detail plus bas.
+- Maximum 4 liens Revit, en plus de la maquette ouverte.
+- Essaie d'abord avec l'exemple gratuit d'Autodesk "rac_basic_sample_project".
+
+TOUCHES
+-------
+WASD marcher | Maj courir | Espace sauter (encore pres d'un rebord = grimper)
+Souris camera | Clic gauche maintenu frapper | Clic droit ouvrir une porte
+R s'asseoir / se lever (viser un siege) | F danser
+G mode fantome : traverser tout sauf les planchers et les escaliers
+O vue d'ensemble de la maquette | M menu principal | Echap liberer la souris
+
+DESINSTALLATION
+---------------
+Ferme Revit, puis double-clique sur "Desinstaller.bat".
+
+CREDITS
+-------
+- Personnages 3D generes avec Meshy (https://www.meshy.ai), CC BY 4.0.
+  Images de depart creees avec ChatGPT. Animations : Meshy / Mixamo.
+- Three.js et three-mesh-bvh (licence MIT), inclus dans le dossier lib.
+- Inspire du travail de Nikolai Davydov (marcher dans une maquette Revit).
+- Les personnages sont David et ses amis Camilo, Carlitos et Gabriel, avec leur accord.
+
+Gratuit pour usage non commercial (PolyForm Noncommercial 1.0.0, voir LICENSE).
+Cree par David. Non affilie a Autodesk ni a Rockstar Games.

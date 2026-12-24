@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<RevitAddIns>
+  <AddIn Type="Application">
+    <Name>DaveTools</Name>
+    <Assembly>{{CHEMIN}}\DaveTools.App.dll</Assembly>
+    <AddInId>896F65BA-B5F4-4F7F-8A18-D12303382025</AddInId>
+    <FullClassName>DaveTools.App.RibbonApp</FullClassName>
+    <VendorId>DAVETOOLS</VendorId>
+    <VendorDescription>DaveTools - Revit tools</VendorDescription>
+  </AddIn>
+</RevitAddIns>
