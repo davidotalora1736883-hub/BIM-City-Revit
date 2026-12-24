@@ -176,6 +176,12 @@ public class ExporteurScene
     private readonly Dictionary<long, bool> _catCachee = new();
     private readonly List<float> _pOpaque = new(), _cOpaque = new();
     private readonly List<float> _pVerre = new(), _cVerre = new();
+    // Planchers, escaliers, toits, terrain : le jeu s'en sert pour le mode fantôme et pour départager les planchers superposés.
+    // Une liste par source (0 = maquette ouverte, 1..4 = liens) : la source la plus basse gagne quand deux planchers sont au même endroit.
+    private readonly List<float>[] _pSolR = { new(), new(), new(), new(), new() };
+    private readonly List<float>[] _cSolR = { new(), new(), new(), new(), new() };
+    private int NbTrianglesSol => _pSolR.Sum(l => l.Count) / 9;
+    private bool _ecritSol;                                      // l'élément en cours (reçu de Revit) est un sol
     private readonly List<PorteExport> _portes = new();
     private readonly List<string> _log = new();
     private readonly SortedSet<string> _logPanneaux = new();   // panneaux de murs-rideaux rencontrés (pour comprendre les portes)
@@ -334,6 +340,13 @@ public class ExporteurScene
         return n;
     }
 
+    // Les catégories Revit qui comptent comme « sol » (on marche dessus en mode fantôme)
+    private static bool EstSol(BuiltInCategory c) =>
+        c == BuiltInCategory.OST_Floors || c == BuiltInCategory.OST_Stairs || c == BuiltInCategory.OST_StairsRuns ||
+        c == BuiltInCategory.OST_StairsLandings || c == BuiltInCategory.OST_StairsSupports || c == BuiltInCategory.OST_Ramps ||
+        c == BuiltInCategory.OST_Roofs || c == BuiltInCategory.OST_StructuralFoundation || c == BuiltInCategory.OST_Topography ||
+        c == BuiltInCategory.OST_Toposolid || c == BuiltInCategory.OST_BuildingPad;
+
     private void Annoncer(int pct, string texte)
     {
         pct = Math.Clamp(pct, 0, 100);
@@ -424,6 +437,7 @@ public class ExporteurScene
         for (int k = 0; k < contexte.Utilises.Length; k++)
             _logMoteur.Add($"{(k == 0 ? "Maquette" : "Lien " + k)} : {contexte.Utilises[k]} triangles");
         _logMoteur.Add($"Arbres dessinés à la place des images RPC : {contexte.NbArbres}");
+        _logMoteur.Add($"Triangles de sol (planchers, escaliers, rampes, toits, dalles, terrain) : {NbTrianglesSol}");
         _logMoteur.Add($"Éléments ignorés par le filtre (portes, pièces, espaces, plafond atteint) : {contexte.Ignores}");
 
         // Les portes animées : lues à l'ancienne (maquette puis liens cochés)
@@ -455,6 +469,7 @@ public class ExporteurScene
         private readonly Stack<Document> _pileDoc = new();
         private readonly Stack<int> _pileSource = new();        // 0 = maquette, 1..n = lien coché n
         private readonly Stack<bool> _pileIgnore = new();
+        private readonly Stack<bool> _pileSol = new();          // l'élément en cours est un plancher / escalier / toit / terrain
         private readonly Stack<(Element? el, int debut)> _pileElement = new();
         private float _r = 0.75f, _g = 0.75f, _b = 0.75f;
         private bool _verre;
@@ -520,6 +535,9 @@ public class ExporteurScene
                 _e._elementEstLuminaire = bic == BuiltInCategory.OST_LightingFixtures;
             }
 
+            bool sol = !ignore && el?.Category != null && EstSol(el.Category.BuiltInCategory);
+            _pileSol.Push(sol);
+            _e._ecritSol = sol;
             _pileIgnore.Push(ignore);
             _pileElement.Push((el, _e._total));
             return ignore ? RenderNodeAction.Skip : RenderNodeAction.Proceed;
@@ -528,6 +546,8 @@ public class ExporteurScene
         public void OnElementEnd(ElementId elementId)
         {
             bool ignore = _pileIgnore.Count > 0 && _pileIgnore.Pop();
+            if (_pileSol.Count > 0) _pileSol.Pop();
+            _e._ecritSol = _pileSol.Count > 0 && _pileSol.Peek();
             Element? el = null;
             int debut = _e._total;
             if (_pileElement.Count > 0) (el, debut) = _pileElement.Pop();
@@ -646,8 +666,9 @@ public class ExporteurScene
             var w = new XYZ[pts.Count];
             for (int i = 0; i < w.Length; i++) w[i] = t.OfPoint(pts[i]);
 
-            List<float> p = _verre ? _e._pVerre : _e._pOpaque;
-            List<float> c = _verre ? _e._cVerre : _e._cOpaque;
+            bool versSol = !_verre && _e._ecritSol;      // un sol opaque va dans sa liste à part
+            List<float> p = _verre ? _e._pVerre : (versSol ? _e._pSolR[Math.Min(src, 4)] : _e._pOpaque);
+            List<float> c = _verre ? _e._cVerre : (versSol ? _e._cSolR[Math.Min(src, 4)] : _e._cOpaque);
             foreach (PolymeshFacet f in node.GetFacets())
             {
                 if (_e._total >= _budget) { _e._tronque = true; break; }
@@ -1278,12 +1299,12 @@ public class ExporteurScene
     private byte[] ConstruireBinaire()
     {
         byte[] meta = Encoding.UTF8.GetBytes(ConstruireJson());
-        using var ms = new MemoryStream(meta.Length + (_pOpaque.Count + _cOpaque.Count + _pVerre.Count + _cVerre.Count) * 4 + 16);
+        using var ms = new MemoryStream(meta.Length + (_pOpaque.Count + _cOpaque.Count + _pVerre.Count + _cVerre.Count + _pSolR.Sum(l => l.Count) + _cSolR.Sum(l => l.Count)) * 4 + 16);
         var bw = new BinaryWriter(ms);
         bw.Write((uint)meta.Length);
         bw.Write(meta);
         while (ms.Length % 4 != 0) bw.Write((byte)0);
-        foreach (List<float> liste in new[] { _pOpaque, _cOpaque, _pVerre, _cVerre })
+        foreach (List<float> liste in new[] { _pOpaque, _cOpaque, _pVerre, _cVerre }.Concat(_pSolR).Concat(_cSolR))
             bw.Write(System.Runtime.InteropServices.MemoryMarshal.AsBytes(System.Runtime.InteropServices.CollectionsMarshal.AsSpan(liste)));
         bw.Flush();
         return ms.ToArray();
@@ -1292,7 +1313,8 @@ public class ExporteurScene
     private string ConstruireJson()
     {
         var sb = new StringBuilder(4096);
-        sb.Append("{\"nOpaque\":").Append(_pOpaque.Count / 9).Append(",\"nVerre\":").Append(_pVerre.Count / 9);
+        sb.Append("{\"nOpaque\":").Append(_pOpaque.Count / 9).Append(",\"nVerre\":").Append(_pVerre.Count / 9).Append(",\"nSol\":").Append(NbTrianglesSol)
+          .Append(",\"solRangs\":[").Append(string.Join(",", _pSolR.Select(l => l.Count / 9))).Append(']');
         sb.Append(",\"portes\":[");
         for (int i = 0; i < _portes.Count; i++)
         {

@@ -110,7 +110,7 @@ const AMBIANCE = {
 };
 
 const AIDE_ORBITE = 'DOUBLE-CLICK on the ground to choose where your character appears  ·  left drag = rotate  ·  right drag = move  ·  wheel = zoom  ·  O = whole model  ·  M = main menu';
-const AIDE_PERSO = 'WASD = walk · Shift = run · Space = jump (again near a ledge = climb) · mouse = camera · hold LEFT CLICK = punch · RIGHT CLICK = open a door · F = sit (aim at a seat) · G = dance · O = orbit view · M = main menu · Esc = release the mouse (to click in Revit)';
+const AIDE_PERSO = 'WASD = walk · Shift = run · Space = jump (again near a ledge = climb) · mouse = camera · hold LEFT CLICK = punch · RIGHT CLICK = open a door · R = sit (aim at a seat) · F = dance · G = ghost mode (walk through everything except floors and stairs) · O = orbit view · M = main menu · Esc = release the mouse (to click in Revit)';
 
 async function demarrer() {
     const { MeshBVH, acceleratedRaycast } = await import('three-mesh-bvh');
@@ -120,7 +120,7 @@ async function demarrer() {
     const scene = new THREE.Scene();
     scene.background = new THREE.Color(AMBIANCE.brume);
     scene.fog = new THREE.Fog(AMBIANCE.brume, AMBIANCE.brumeDebut, AMBIANCE.brumeFin);   // brume chaude au loin
-    const camera = new THREE.PerspectiveCamera(70, innerWidth / innerHeight, 0.05, 5000);
+    const camera = new THREE.PerspectiveCamera(70, innerWidth / innerHeight, 0.15, 5000);
     const renderer = new THREE.WebGLRenderer({ antialias: true });
     renderer.setSize(innerWidth, innerHeight);
     renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
@@ -145,6 +145,13 @@ async function demarrer() {
     aidePoser.id = 'aide-poser';
     aidePoser.textContent = 'Double-click on a surface to drop your character into the model';
     document.body.appendChild(aidePoser);
+
+    // Indicateur du mode fantôme
+    const badgeFantome = document.createElement('div');
+    badgeFantome.style.cssText = "position:fixed;left:50%;top:92px;transform:translateX(-50%);font:900 24px 'Arial Black',Impact,sans-serif;letter-spacing:4px;text-transform:uppercase;" +
+        "color:#e8fbff;-webkit-text-stroke:4px #0b2a33;paint-order:stroke fill;text-shadow:0 0 10px #8fe8ff,0 0 24px #8fe8ff;pointer-events:none;user-select:none;display:none;white-space:nowrap";
+    badgeFantome.textContent = 'GHOST MODE';
+    document.body.appendChild(badgeFantome);
 
     // Lumière de fin de journée : ciel chaud en haut, reflets violets au sol, soleil bas orangé
     const dirSoleil = new THREE.Vector3(...AMBIANCE.directionSoleil).normalize();
@@ -209,6 +216,8 @@ async function demarrer() {
         const nOp = data.nOpaque, nVe = data.nVerre;
         data.opaque = { p: lire(nOp * 9), c: lire(nOp * 3) };
         data.verre  = { p: lire(nVe * 9), c: lire(nVe * 3) };
+        const nSo = data.nSol ?? 0;
+        data.sol    = { p: lire(nSo * 9), c: lire(nSo * 3) };        // planchers, escaliers, toits, terrain
     }
 
     function construire(d, materiau) {
@@ -237,15 +246,34 @@ async function demarrer() {
         vertexColors: true, side: THREE.DoubleSide, transparent: true, opacity: 0.35, depthWrite: false }));
     if (opaque) groupe.add(opaque);
     if (verre) groupe.add(verre);
+    // Planchers : un morceau par source (0 = maquette ouverte, puis les liens). Quand deux planchers sont au même endroit,
+    // la source la plus basse est dessinée un peu « devant » (décalage de profondeur invisible) : toujours le même gagnant, plus de clignotement.
+    {
+        const rangs = data.solRangs ?? [data.sol.p.length / 9];
+        let debut = 0;
+        rangs.forEach((n, r) => {
+            if (n > 0) {
+                const mat = matOpaque.clone();
+                mat.polygonOffset = true;
+                mat.polygonOffsetFactor = -(rangs.length - r);
+                mat.polygonOffsetUnits = -(rangs.length - r) * 4;
+                const m = construire({ p: data.sol.p.subarray(debut * 9, (debut + n) * 9), c: data.sol.c.subarray(debut * 3, (debut + n) * 3) }, mat);
+                if (m) groupe.add(m);
+            }
+            debut += n;
+        });
+    }
     scene.add(groupe);
 
     // ── Collisions : tous les triangles dans une structure rapide (BVH) ──
     hud.textContent = 'Construction des collisions…';
     await etape(85, 'Building collisions… (the longest step, the bar may pause)');
     const nbOpaque = data.opaque.p.length;
-    const positions = new Float32Array(nbOpaque + data.verre.p.length);
+    const nbVerre = data.verre.p.length;
+    const positions = new Float32Array(nbOpaque + nbVerre + data.sol.p.length);
     positions.set(data.opaque.p, 0);
     positions.set(data.verre.p, nbOpaque);
+    positions.set(data.sol.p, nbOpaque + nbVerre);
     const geoCollision = new THREE.BufferGeometry();
     geoCollision.setAttribute('position', new THREE.BufferAttribute(positions, 3));
     geoCollision.boundsTree = new MeshBVH(geoCollision);
@@ -398,6 +426,8 @@ async function demarrer() {
     let coupRestant = 0;                        // combo de coups en cours : le personnage ne bouge pas
     let pompes = null;                          // pompes en cours : { phase, t, rep, sens }
     let mode = 'orbite';
+    let fantome = false;       // mode fantôme (touche G) : on traverse tout sauf les sols
+    let geoSol = null;         // collisions des seuls sols (construites à la première activation)
     let dernierPointSur = new THREE.Vector3();
     const touches = new Set();
 
@@ -447,6 +477,7 @@ async function demarrer() {
         mode = 'orbite';
         controles.enabled = true;
         viseur.style.display = 'none';
+        desactiverFantome();
         aidePoser.style.display = 'block';
         vueGenerale();
         document.exitPointerLock();
@@ -582,8 +613,8 @@ async function demarrer() {
     function majInvite() {
         let texte = '';
         if (mode === 'perso' && !mort && relever <= 0) {
-            if (assis) texte = assis.phase === 'leve' ? '' : 'F — se lever';
-            else if (!pompes && !grimpe && !boxe && siegeVise()) texte = 'F — s’asseoir';
+            if (assis) texte = assis.phase === 'leve' ? '' : 'R — se lever';
+            else if (!pompes && !grimpe && !boxe && siegeVise()) texte = 'R — s’asseoir';
         }
         if (texte) { invite.textContent = texte; invite.style.display = 'block'; }
         else invite.style.display = 'none';
@@ -593,6 +624,7 @@ async function demarrer() {
     const _v1 = new THREE.Vector3(), _v2 = new THREE.Vector3();
     const HAUT = new THREE.Vector3(0, 1, 0), BAS = new THREE.Vector3(0, -1, 0);
     function lancer(origine, direction, portee) {
+        if (fantome) return [];
         rayonSouris.set(origine, direction);
         rayonSouris.near = 0;
         rayonSouris.far = portee;
@@ -717,8 +749,9 @@ async function demarrer() {
         if (e.code === 'Escape') return;   // Échap : le navigateur libère la souris tout seul
         if (e.code === 'KeyM') { if (!e.repeat) { document.exitPointerLock(); touches.clear(); window.chrome.webview.postMessage('menu'); } return; }   // M : retour au menu principal
         if (e.code === 'KeyO') { passerEnOrbite(); return; }
-        if (e.code === 'KeyG') { if (!e.repeat && !mort && !pompes && !assis) danse = (danse === 'Hip_Hop_Dance_3') ? false : 'Hip_Hop_Dance_3'; return; }
-        if (e.code === 'KeyF') { if (!e.repeat) toucheSiege(); return; }
+        if (e.code === 'KeyF') { if (!e.repeat && !mort && !pompes && !assis) danse = (danse === 'Hip_Hop_Dance_3') ? false : 'Hip_Hop_Dance_3'; return; }
+        if (e.code === 'KeyR') { if (!e.repeat) toucheSiege(); return; }
+        if (e.code === 'KeyG') { if (!e.repeat) basculerFantome(); return; }
         if (e.code === 'KeyK') { if (!e.repeat) basculerMort(); return; }
         if (e.code === 'Space' && !e.repeat) tenterGrimper();
         if (e.code === 'Space' || e.code.startsWith('Arrow')) e.preventDefault();
@@ -796,6 +829,50 @@ async function demarrer() {
     const nouvellePos = new THREE.Vector3();
     const deltaV = new THREE.Vector3();
 
+    // ── Mode fantôme (touche G) : on traverse tout sauf les planchers, escaliers, toits et le terrain ──
+    const memoireMat = new Map();
+    function appliquerFantome(actif) {
+        perso.traverse(o => {
+            if (!o.material) return;
+            for (const m of (Array.isArray(o.material) ? o.material : [o.material])) {
+                if (!m) continue;
+                if (actif) {
+                    if (!memoireMat.has(m)) memoireMat.set(m, { t: m.transparent, o: m.opacity, d: m.depthWrite });
+                    m.transparent = true; m.opacity = 0.35; m.depthWrite = false; m.needsUpdate = true;
+                } else {
+                    const mem = memoireMat.get(m);
+                    if (mem) { m.transparent = mem.t; m.opacity = mem.o; m.depthWrite = mem.d; m.needsUpdate = true; }
+                }
+            }
+        });
+        if (!actif) memoireMat.clear();
+    }
+    let minuteurBadge = 0;
+    function afficherBadge(texte, duree) {
+        badgeFantome.textContent = texte; badgeFantome.style.display = 'block';
+        clearTimeout(minuteurBadge);
+        if (duree) minuteurBadge = setTimeout(() => { if (!fantome) badgeFantome.style.display = 'none'; badgeFantome.textContent = 'GHOST MODE'; }, duree);
+    }
+    function desactiverFantome() {
+        if (!fantome) return;
+        fantome = false;
+        appliquerFantome(false);
+        badgeFantome.style.display = 'none';
+    }
+    function basculerFantome() {
+        if (mode !== 'perso' || assis) return;
+        if (fantome) { desactiverFantome(); return; }
+        if (!data.sol.p.length) { afficherBadge('No floors found in this view', 2500); return; }
+        if (!geoSol) {
+            geoSol = new THREE.BufferGeometry();
+            geoSol.setAttribute('position', new THREE.BufferAttribute(data.sol.p, 3));
+            geoSol.boundsTree = new MeshBVH(geoSol);
+        }
+        fantome = true;
+        appliquerFantome(true);
+        afficherBadge('GHOST MODE', 0);
+    }
+
     // La capsule (pieds -> tête) est repoussée par chaque triangle qu'elle touche
     function pousser(arbre) {
         arbre.shapecast({
@@ -821,10 +898,10 @@ async function demarrer() {
         zone.min.addScalar(-RAYON);
         zone.max.addScalar(RAYON);
 
-        pousser(geoCollision.boundsTree);
+        pousser(fantome ? geoSol.boundsTree : geoCollision.boundsTree);
         // une porte fermée (ou qui se referme) bloque, une porte ouverte laisse passer
         for (const p of portes) {
-            if (p.cible === 0 && p.boite.intersectsBox(zone)) pousser(p.geo.boundsTree);
+            if (!fantome && p.cible === 0 && p.boite.intersectsBox(zone)) pousser(p.geo.boundsTree);
         }
 
         nouvellePos.set(seg.start.x, seg.start.y - RAYON, seg.start.z);
@@ -1077,7 +1154,7 @@ async function demarrer() {
         let dist = DISTANCE_CAMERA;
         rayonCamera.set(tete, versCamera);
         rayonCamera.far = dist + 0.3;
-        const murs = rayonCamera.intersectObjects(objetsCamera);
+        const murs = fantome ? [] : rayonCamera.intersectObjects(objetsCamera);
         if (murs.length) dist = Math.max(0.4, murs[0].distance - 0.3);   // la caméra ne traverse pas les murs
         camera.position.copy(tete).addScaledVector(versCamera, dist);
         camera.lookAt(tete);
